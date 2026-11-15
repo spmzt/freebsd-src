@@ -35,15 +35,6 @@
 
 struct rib_head *rt_tables_get_rnh_safe(uint32_t table, sa_family_t family);
 
-struct rib_cmd_info {
-	uint8_t			rc_cmd;		/* RTM_ADD|RTM_DEL|RTM_CHANGE */
-	uint8_t			spare[3];
-	uint32_t		rc_nh_weight;	/* new nhop weight */
-	struct rtentry		*rc_rt;		/* Target entry */
-	struct nhop_object	*rc_nh_old;	/* Target nhop OR mpath */
-	struct nhop_object	*rc_nh_new;	/* Target nhop OR mpath */
-};
-
 struct route_nhop_data {
 	union {
 		struct nhop_object *rnd_nhop;
@@ -51,6 +42,16 @@ struct route_nhop_data {
 	};
 	uint32_t rnd_weight;
 };
+
+struct rib_cmd_info {
+	uint8_t			rc_cmd;		/* RTM_ADD|RTM_DEL|RTM_CHANGE */
+	uint8_t			spare[7];
+	struct rtentry		*rc_rt;		/* Target entry */
+	struct route_nhop_data	rc_old;		/* Old nhop OR mpath */
+	struct route_nhop_data	rc_new;		/* New nhop OR mpath */
+};
+#define	rc_nh_old	rc_old.rnd_nhop
+#define	rc_nh_new	rc_new.rnd_nhop
 
 int rib_add_route_px(uint32_t fibnum, struct sockaddr *dst, int plen,
     struct route_nhop_data *rnd, int op_flags, struct rib_cmd_info *rc);

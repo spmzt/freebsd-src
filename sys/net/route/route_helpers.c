@@ -261,7 +261,7 @@ notify_add(struct rib_cmd_info *rc, const struct weightened_nhop *wn_src,
     route_notification_t *cb, void *cbdata)
 {
 	rc->rc_nh_new = wn_src->nh;
-	rc->rc_nh_weight = wn_src->weight;
+	rc->rc_new.rnd_weight = wn_src->weight;
 
 	IF_DEBUG_LEVEL(LOG_DEBUG2) {
 		char nhbuf[NHOP_PRINT_BUFSIZE] __unused;
@@ -277,7 +277,7 @@ notify_del(struct rib_cmd_info *rc, const struct weightened_nhop *wn_src,
     route_notification_t *cb, void *cbdata)
 {
 	rc->rc_nh_old = wn_src->nh;
-	rc->rc_nh_weight = wn_src->weight;
+	rc->rc_old.rnd_weight = wn_src->weight;
 
 	IF_DEBUG_LEVEL(LOG_DEBUG2) {
 		char nhbuf[NHOP_PRINT_BUFSIZE] __unused;
@@ -304,7 +304,7 @@ decompose_change_notification(const struct rib_cmd_info *rc, route_notification_
 		wn_old = nhgrp_get_nhops((struct nhgrp_object *)rc->rc_nh_old, &num_old);
 	} else {
 		tmp.nh = rc->rc_nh_old;
-		tmp.weight = rc->rc_nh_weight;
+		tmp.weight = rc->rc_old.rnd_weight;
 		wn_old = &tmp;
 		num_old = 1;
 	}
@@ -312,7 +312,7 @@ decompose_change_notification(const struct rib_cmd_info *rc, route_notification_
 		wn_new = nhgrp_get_nhops((struct nhgrp_object *)rc->rc_nh_new, &num_new);
 	} else {
 		tmp.nh = rc->rc_nh_new;
-		tmp.weight = rc->rc_nh_weight;
+		tmp.weight = rc->rc_new.rnd_weight;
 		wn_new = &tmp;
 		num_new = 1;
 	}

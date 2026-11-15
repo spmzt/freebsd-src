@@ -1220,9 +1220,8 @@ add_route(struct rib_head *rnh, struct rtentry *rt,
 
 		rc->rc_cmd = RTM_ADD;
 		rc->rc_rt = rt;
-		rc->rc_nh_old = NULL;
-		rc->rc_nh_new = rnd->rnd_nhop;
-		rc->rc_nh_weight = rnd->rnd_weight;
+		memset(&rc->rc_old, 0, sizeof(rc->rc_old));
+		rc->rc_new = *rnd;
 
 		rib_notify(rnh, RIB_NOTIFY_IMMEDIATE, rc);
 		return (0);
@@ -1254,9 +1253,8 @@ delete_route(struct rib_head *rnh, struct rtentry *rt, struct rib_cmd_info *rc)
 
 	rc->rc_cmd = RTM_DELETE;
 	rc->rc_rt = rt;
-	rc->rc_nh_old = rt->rt_nhop;
-	rc->rc_nh_new = NULL;
-	rc->rc_nh_weight = rt->rt_weight;
+	rt_get_rnd(rt, &rc->rc_old);
+	memset(&rc->rc_new, 0, sizeof(rc->rc_new));
 
 	rib_notify(rnh, RIB_NOTIFY_IMMEDIATE, rc);
 
@@ -1271,11 +1269,11 @@ int
 change_route(struct rib_head *rnh, struct rtentry *rt,
     struct route_nhop_data *rnd, struct rib_cmd_info *rc)
 {
-	struct nhop_object *nh_orig;
+	struct route_nhop_data rnd_orig;
 
 	RIB_WLOCK_ASSERT(rnh);
 
-	nh_orig = rt->rt_nhop;
+	rt_get_rnd(rt, &rnd_orig);
 
 	if (rnd->rnd_nhop == NULL)
 		return (delete_route(rnh, rt, rc));
@@ -1289,9 +1287,8 @@ change_route(struct rib_head *rnh, struct rtentry *rt,
 	rib_bump_gen(rnh);
 	rc->rc_cmd = RTM_CHANGE;
 	rc->rc_rt = rt;
-	rc->rc_nh_old = nh_orig;
-	rc->rc_nh_new = rnd->rnd_nhop;
-	rc->rc_nh_weight = rnd->rnd_weight;
+	rc->rc_old = rnd_orig;
+	rc->rc_new = *rnd;
 
 	rib_notify(rnh, RIB_NOTIFY_IMMEDIATE, rc);
 
@@ -1488,7 +1485,7 @@ rib_walk_del(u_int fibnum, int family, rib_filter_f_t *filter_f, void *filter_ar
 		nh = rt->rt_nhop;
 
 		di.rc.rc_rt = rt;
-		di.rc.rc_nh_old = nh;
+		rt_get_rnd(rt, &di.rc.rc_old);
 		rib_notify(rnh, RIB_NOTIFY_DELAYED, &di.rc);
 
 		if (report) {

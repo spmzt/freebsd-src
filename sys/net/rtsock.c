@@ -859,7 +859,7 @@ handle_rtm_get(struct rt_addrinfo *info, u_int fibnum,
 		}
 	}
 	rc->rc_nh_new = nh;
-	rc->rc_nh_weight = rc->rc_rt->rt_weight;
+	rc->rc_new.rnd_weight = rc->rc_rt->rt_weight;
 	RIB_RUNLOCK(rnh);
 
 	return (0);
@@ -1023,7 +1023,8 @@ update_rtm_from_rc(struct rt_addrinfo *info, struct rt_msghdr **prtm,
 		rtm->rtm_flags = RTF_GATEWAY | 
 			(rtm->rtm_flags & ~RTF_GWFLAG_COMPAT);
 	rt_getmetrics(rc->rc_rt, nh, &rtm->rtm_rmx);
-	rtm->rtm_rmx.rmx_weight = rc->rc_nh_weight;
+	rtm->rtm_rmx.rmx_weight = (nh == rc->rc_nh_new) ?
+	    rc->rc_new.rnd_weight : rc->rc_old.rnd_weight;
 
 	return (0);
 }

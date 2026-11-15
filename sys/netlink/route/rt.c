@@ -114,10 +114,10 @@ get_rtmsg_type_from_rtsock(int cmd)
  *
  */
 
-static struct nhop_object *
-rc_get_nhop(const struct rib_cmd_info *rc)
+static const struct route_nhop_data *
+rc_get_rnd(const struct rib_cmd_info *rc)
 {
-	return ((rc->rc_cmd == RTM_DELETE) ? rc->rc_nh_old : rc->rc_nh_new);
+	return ((rc->rc_cmd == RTM_DELETE) ? &rc->rc_old : &rc->rc_new);
 }
 
 static void
@@ -418,10 +418,7 @@ report_operation(uint32_t fibnum, struct rib_cmd_info *rc,
 
 	if (nl_writer_group(&nw, NLMSG_SMALL, NETLINK_ROUTE, group_id, 0,
 	    false)) {
-		struct route_nhop_data rnd = {
-			.rnd_nhop = rc_get_nhop(rc),
-			.rnd_weight = rc->rc_nh_weight,
-		};
+		struct route_nhop_data rnd = *rc_get_rnd(rc);
 		hdr->nlmsg_flags &= ~(NLM_F_REPLACE | NLM_F_CREATE);
 		hdr->nlmsg_flags &= ~(NLM_F_EXCL | NLM_F_APPEND);
 		switch (rc->rc_cmd) {
@@ -1193,10 +1190,7 @@ rtnl_handle_route_event(uint32_t fibnum, const struct rib_cmd_info *rc)
 		.nlmsg_type = get_rtmsg_type_from_rtsock(rc->rc_cmd),
 	};
 
-	struct route_nhop_data rnd = {
-		.rnd_nhop = rc_get_nhop(rc),
-		.rnd_weight = rc->rc_nh_weight,
-	};
+	struct route_nhop_data rnd = *rc_get_rnd(rc);
 
 	uint32_t group_id = family_to_group(family);
 	if (!nl_writer_group(&nw, NLMSG_SMALL, NETLINK_ROUTE, group_id, 0,
