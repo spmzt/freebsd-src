@@ -248,6 +248,8 @@ struct lltable *in_lltable_get(struct ifnet *ifp);
 struct lltable *in6_lltable_get(struct ifnet *ifp);
 struct lltable *lltable_get(struct ifnet *ifp, int family);
 
+void		llentry_init(struct llentry *,
+		    void (*lle_free)(struct llentry *));
 size_t		llentry_free(struct llentry *);
 
 /* helper functions */

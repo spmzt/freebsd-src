@@ -645,6 +645,18 @@ lltable_update_ifaddr(struct lltable *llt)
  *
  * Returns the number of held packets, if any, that were dropped.
  */
+void
+llentry_init(struct llentry *lle, void (*lle_free)(struct llentry *))
+{
+
+	lle->lle_refcnt = 1;
+	lle->lle_free = lle_free;
+	CK_SLIST_INIT(&lle->lle_children);
+	LLE_LOCK_INIT(lle);
+	LLE_REQ_INIT(lle);
+	callout_init(&lle->lle_timer, 1);
+}
+
 size_t
 llentry_free(struct llentry *lle)
 {
@@ -857,6 +869,8 @@ lltable_unlink(struct lltable *llt)
 struct lltable *
 lltable_get(struct ifnet *ifp, int family)
 {
+	struct lltable *llt;
+
 	switch (family) {
 #ifdef INET
 	case AF_INET:
@@ -866,6 +880,17 @@ lltable_get(struct ifnet *ifp, int family)
 	case AF_INET6:
 		return (in6_lltable_get(ifp));
 #endif
+	case AF_BRIDGE:
+		/* Tables are unlinked before being freed. */
+		NET_EPOCH_ASSERT();
+		LLTABLE_LIST_RLOCK();
+		SLIST_FOREACH(llt, &V_lltables, llt_link) {
+			if (llt->llt_ifp == ifp &&
+			    llt->llt_af == AF_BRIDGE)
+				break;
+		}
+		LLTABLE_LIST_RUNLOCK();
+		return (llt);
 	}
 
 	return (NULL);
