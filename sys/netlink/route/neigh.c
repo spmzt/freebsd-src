@@ -161,13 +161,13 @@ dump_lle_locked(struct llentry *lle, void *arg)
 	switch (wa->family) {
 #ifdef INET
 	case AF_INET:
-		addr.in = lle->r_l3addr.addr4;
+		addr.in = lle->r_key.addr4;
 		nlattr_add(nw, NDA_DST, 4, &addr);
 		break;
 #endif
 #ifdef INET6
 	case AF_INET6:
-		addr.in6 = lle->r_l3addr.addr6;
+		addr.in6 = lle->r_key.addr6;
 		in6_clearscope(&addr.in6);
 		nlattr_add(nw, NDA_DST, 16, &addr);
 		break;

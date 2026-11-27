@@ -251,7 +251,7 @@ arptimer(void *arg)
 			struct epoch_tracker et;
 			struct in_addr dst;
 
-			dst = lle->r_l3addr.addr4;
+			dst = lle->r_key.addr4;
 			lle->la_preempt--;
 			callout_schedule(&lle->lle_timer, hz * V_arpt_rexmit);
 			LLE_WUNLOCK(lle);

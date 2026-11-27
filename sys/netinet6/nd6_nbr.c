@@ -957,7 +957,7 @@ nd6_na_input(struct mbuf *m, int off, int icmp6len)
 			struct ifnet *nd6_ifp;
 
 			nd6_ifp = lltable_get_ifp(ln->lle_tbl);
-			if (!defrouter_remove(&ln->r_l3addr.addr6, nd6_ifp) &&
+			if (!defrouter_remove(&ln->r_key.addr6, nd6_ifp) &&
 			    (nd6_ifp->if_inet6->nd_flags &
 			     ND6_IFF_ACCEPT_RTADV) != 0)
 				/*

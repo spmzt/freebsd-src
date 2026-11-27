@@ -1554,7 +1554,7 @@ in_lltable_new(struct in_addr addr4, u_int flags)
 	 * an ARP request.
 	 */
 	lle->base.la_expire = time_uptime; /* mark expired */
-	lle->base.r_l3addr.addr4 = addr4;
+	lle->base.r_key.addr4 = addr4;
 	lle->base.lle_refcnt = 1;
 	lle->base.lle_free = in_lltable_destroy_lle;
 	LLE_LOCK_INIT(&lle->base);
@@ -1572,7 +1572,7 @@ in_lltable_match_prefix(const struct sockaddr *saddr,
 
 	addr = ((const struct sockaddr_in *)saddr)->sin_addr;
 	mask = ((const struct sockaddr_in *)smask)->sin_addr;
-	lle_addr.s_addr = ntohl(lle->r_l3addr.addr4.s_addr);
+	lle_addr.s_addr = ntohl(lle->r_key.addr4.s_addr);
 
 	if (IN_ARE_MASKED_ADDR_EQUAL(lle_addr, addr, mask) == 0)
 		return (0);
@@ -1686,7 +1686,7 @@ static uint32_t
 in_lltable_hash(const struct llentry *lle, uint32_t hsize)
 {
 
-	return (in_lltable_hash_dst(lle->r_l3addr.addr4, hsize));
+	return (in_lltable_hash_dst(lle->r_key.addr4, hsize));
 }
 
 static void
@@ -1698,7 +1698,7 @@ in_lltable_fill_sa_entry(const struct llentry *lle, struct sockaddr *sa)
 	bzero(sin, sizeof(*sin));
 	sin->sin_family = AF_INET;
 	sin->sin_len = sizeof(*sin);
-	sin->sin_addr = lle->r_l3addr.addr4;
+	sin->sin_addr = lle->r_key.addr4;
 }
 
 static inline struct llentry *
@@ -1713,7 +1713,7 @@ in_lltable_find_dst(struct lltable *llt, struct in_addr dst)
 	CK_LIST_FOREACH(lle, lleh, lle_next) {
 		if (lle->la_flags & LLE_DELETED)
 			continue;
-		if (lle->r_l3addr.addr4.s_addr == dst.s_addr)
+		if (lle->r_key.addr4.s_addr == dst.s_addr)
 			break;
 	}
 
@@ -1892,7 +1892,7 @@ in_lltable_post_resolved(struct lltable *llt, struct llentry *lle)
 
 	/* gratuitous ARP */
 	if ((lle->la_flags & LLE_PUB) != 0)
-		arprequest(ifp, &lle->r_l3addr.addr4, &lle->r_l3addr.addr4,
+		arprequest(ifp, &lle->r_key.addr4, &lle->r_key.addr4,
 		    lle->ll_addr);
 }
 

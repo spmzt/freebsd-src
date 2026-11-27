@@ -2277,7 +2277,7 @@ in6_lltable_new(const struct in6_addr *addr6, u_int flags)
 	if (lle == NULL)		/* NB: caller generates msg */
 		return NULL;
 
-	lle->base.r_l3addr.addr6 = *addr6;
+	lle->base.r_key.addr6 = *addr6;
 	lle->base.lle_refcnt = 1;
 	lle->base.lle_free = in6_lltable_destroy_lle;
 	LLE_LOCK_INIT(&lle->base);
@@ -2295,7 +2295,7 @@ in6_lltable_match_prefix(const struct sockaddr *saddr,
 
 	addr = &((const struct sockaddr_in6 *)saddr)->sin6_addr;
 	mask = &((const struct sockaddr_in6 *)smask)->sin6_addr;
-	lle_addr = &lle->r_l3addr.addr6;
+	lle_addr = &lle->r_key.addr6;
 
 	if (IN6_ARE_MASKED_ADDR_EQUAL(lle_addr, addr, mask) == 0)
 		return (0);
@@ -2383,7 +2383,7 @@ static uint32_t
 in6_lltable_hash(const struct llentry *lle, uint32_t hsize)
 {
 
-	return (in6_lltable_hash_dst(&lle->r_l3addr.addr6, hsize));
+	return (in6_lltable_hash_dst(&lle->r_key.addr6, hsize));
 }
 
 static void
@@ -2395,7 +2395,7 @@ in6_lltable_fill_sa_entry(const struct llentry *lle, struct sockaddr *sa)
 	bzero(sin6, sizeof(*sin6));
 	sin6->sin6_family = AF_INET6;
 	sin6->sin6_len = sizeof(*sin6);
-	sin6->sin6_addr = lle->r_l3addr.addr6;
+	sin6->sin6_addr = lle->r_key.addr6;
 }
 
 static inline struct llentry *
@@ -2410,7 +2410,7 @@ in6_lltable_find_dst(struct lltable *llt, const struct in6_addr *dst)
 	CK_LIST_FOREACH(lle, lleh, lle_next) {
 		if (lle->la_flags & LLE_DELETED)
 			continue;
-		if (IN6_ARE_ADDR_EQUAL(&lle->r_l3addr.addr6, dst))
+		if (IN6_ARE_ADDR_EQUAL(&lle->r_key.addr6, dst))
 			break;
 	}
 
@@ -2425,7 +2425,7 @@ in6_lltable_delete_entry(struct lltable *llt, struct llentry *lle)
 
 	/* Leave the solicited multicast group. */
 	if ((lle->la_flags & LLE_PUB) != 0)
-		in6_leave_proxy_ndp_mc(llt->llt_ifp, &lle->r_l3addr.addr6);
+		in6_leave_proxy_ndp_mc(llt->llt_ifp, &lle->r_key.addr6);
 	EVENTHANDLER_INVOKE(lle_event, lle, LLENTRY_DELETED);
 #ifdef DIAGNOSTIC
 	log(LOG_INFO, "ifaddr cache = %p is deleted\n", lle);
@@ -2606,7 +2606,7 @@ in6_lltable_post_resolved(struct lltable *llt, struct llentry *lle)
 {
 	/* Join the solicited multicast group for dst. */
 	if ((lle->la_flags & LLE_PUB) == LLE_PUB)
-		in6_join_proxy_ndp_mc(llt->llt_ifp, &lle->r_l3addr.addr6);
+		in6_join_proxy_ndp_mc(llt->llt_ifp, &lle->r_key.addr6);
 }
 
 static struct lltable *

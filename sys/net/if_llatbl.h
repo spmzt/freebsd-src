@@ -33,6 +33,7 @@
 #include <sys/_eventhandler.h>
 #include <sys/_rwlock.h>
 #include <netinet/in.h>
+#include <net/ethernet.h>
 #include <sys/epoch.h>
 #include <sys/ck.h>
 
@@ -53,7 +54,11 @@ struct llentry {
 	union {
 		struct in_addr	addr4;
 		struct in6_addr	addr6;
-	} r_l3addr;
+		struct {
+			uint8_t	mac[ETHER_ADDR_LEN];
+			uint32_t id;		/* VLAN or VNI */
+		} l2seg;
+	} r_key;
 	char			r_linkdata[LLE_MAX_LINKHDR]; /* L2 data */
 	uint8_t			r_hdrlen;	/* length for LL header */
 	uint8_t			r_family;	/* Upper layer proto family */
@@ -141,9 +146,9 @@ struct llentry {
 } while (0)
 
 typedef	struct llentry *(llt_lookup_t)(struct lltable *, u_int flags,
-    const struct sockaddr *l3addr);
+    const struct sockaddr *addr);
 typedef	struct llentry *(llt_alloc_t)(struct lltable *, u_int flags,
-    const struct sockaddr *l3addr);
+    const struct sockaddr *addr);
 typedef	void (llt_delete_t)(struct lltable *, struct llentry *);
 typedef void (llt_prefix_free_t)(struct lltable *,
     const struct sockaddr *addr, const struct sockaddr *mask, u_int flags);
@@ -259,7 +264,7 @@ struct llentry *lltable_alloc_entry(struct lltable *llt, u_int flags,
     const struct sockaddr *l4addr);
 void lltable_free_entry(struct lltable *llt, struct llentry *lle);
 int lltable_delete_addr(struct lltable *llt, u_int flags,
-    const struct sockaddr *l3addr);
+    const struct sockaddr *addr);
 int lltable_link_entry(struct lltable *llt, struct llentry *lle);
 int lltable_unlink_entry(struct lltable *llt, struct llentry *lle);
 void lltable_link_child_entry(struct llentry *parent_lle, struct llentry *child_lle);
@@ -279,10 +284,10 @@ void lltable_delete_conditional(struct lltable *llt, llt_match_cb_t *func,
  * Generic link layer address lookup function.
  */
 static __inline struct llentry *
-lla_lookup(struct lltable *llt, u_int flags, const struct sockaddr *l3addr)
+lla_lookup(struct lltable *llt, u_int flags, const struct sockaddr *addr)
 {
 
-	return (llt->llt_lookup(llt, flags, l3addr));
+	return (llt->llt_lookup(llt, flags, addr));
 }
 
 void llentry_request_feedback(struct llentry *lle);

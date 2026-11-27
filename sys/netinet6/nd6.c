@@ -807,7 +807,7 @@ nd6_llinfo_timer(void *arg)
 	NET_EPOCH_ENTER(et);
 	ndi = ifp->if_inet6;
 	send_ns = 0;
-	dst = &ln->r_l3addr.addr6;
+	dst = &ln->r_key.addr6;
 	pdst = dst;
 
 	if (ln->ln_ntick > 0) {
@@ -1472,7 +1472,7 @@ nd6_free(struct llentry **lnp, int gc)
 
 	ifp = lltable_get_ifp(ln->lle_tbl);
 	if ((ifp->if_inet6->nd_flags & ND6_IFF_ACCEPT_RTADV) != 0)
-		dr = defrouter_lookup_locked(&ln->r_l3addr.addr6, ifp);
+		dr = defrouter_lookup_locked(&ln->r_key.addr6, ifp);
 	else
 		dr = NULL;
 	ND6_RUNLOCK();
@@ -1547,7 +1547,7 @@ nd6_free(struct llentry **lnp, int gc)
 			 * is in the Default Router List.
 			 * See a corresponding comment in nd6_na_input().
 			 */
-			rt6_flush(&ln->r_l3addr.addr6, ifp);
+			rt6_flush(&ln->r_key.addr6, ifp);
 		}
 
 		if (dr) {

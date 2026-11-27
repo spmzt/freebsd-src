@@ -484,14 +484,14 @@ llentry_print_buf(const struct llentry *lle, struct ifnet *ifp, int family,
 	switch (family) {
 #ifdef INET
 	case AF_INET:
-		inet_ntop(AF_INET, &lle->r_l3addr.addr4, abuf, sizeof(abuf));
+		inet_ntop(AF_INET, &lle->r_key.addr4, abuf, sizeof(abuf));
 		snprintf(buf, bufsize, "lle/%s/%s/%s/%s", upper_str,
 		    valid, if_name(ifp), abuf);
 		break;
 #endif
 #ifdef INET6
 	case AF_INET6:
-		inet_ntop(AF_INET6, &lle->r_l3addr.addr6, abuf, sizeof(abuf));
+		inet_ntop(AF_INET6, &lle->r_key.addr6, abuf, sizeof(abuf));
 		snprintf(buf, bufsize, "lle/%s/%s/%s/%s", upper_str,
 		    valid, if_name(ifp), abuf);
 		break;
@@ -718,12 +718,12 @@ lltable_free(struct lltable *llt)
  */
 int
 lltable_delete_addr(struct lltable *llt, u_int flags,
-    const struct sockaddr *l3addr)
+    const struct sockaddr *addr)
 {
 	struct llentry *lle;
 
 	LLTABLE_LOCK(llt);
-	lle = lla_lookup(llt, LLE_SF(l3addr->sa_family, LLE_EXCLUSIVE), l3addr);
+	lle = lla_lookup(llt, LLE_SF(addr->sa_family, LLE_EXCLUSIVE), addr);
 
 	if (lle == NULL) {
 		LLTABLE_UNLOCK(llt);
@@ -884,10 +884,10 @@ lltable_foreach_lle(struct lltable *llt, llt_foreach_cb_t *f, void *farg)
 
 struct llentry *
 lltable_alloc_entry(struct lltable *llt, u_int flags,
-    const struct sockaddr *l3addr)
+    const struct sockaddr *addr)
 {
 
-	return (llt->llt_alloc_entry(llt, flags, l3addr));
+	return (llt->llt_alloc_entry(llt, flags, addr));
 }
 
 void
