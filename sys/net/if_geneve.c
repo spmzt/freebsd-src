@@ -59,6 +59,8 @@
 #include <net/if_clone.h>
 #include <net/if_media.h>
 #include <net/if_types.h>
+#include <net/if_dl.h>
+#include <net/if_llatbl.h>
 #include <net/netisr.h>
 #include <net/route.h>
 #include <net/route/nhop.h>
@@ -154,31 +156,19 @@ struct geneve_socket {
 #define GENEVE_SO_ACQUIRE(_gnvso)		refcount_acquire(&(_gnvso)->gnvso_refcnt)
 #define GENEVE_SO_RELEASE(_gnvso)		refcount_release(&(_gnvso)->gnvso_refcnt)
 
-struct gnv_ftable_entry {
-	LIST_ENTRY(gnv_ftable_entry)	gnvfe_hash;
-	uint16_t			gnvfe_flags;
-	uint8_t				gnvfe_mac[ETHER_ADDR_LEN];
+struct gnv_lle {
+	struct llentry			gnvfe_lle;
 	union sockaddr_union		gnvfe_raddr;
-	time_t				gnvfe_expire;
 };
 
-#define GENEVE_FE_FLAG_DYNAMIC		0x01
-#define GENEVE_FE_FLAG_STATIC		0x02
-
+#define GENEVE_SC_LLT_SHIFT		9
+#define GENEVE_SC_LLT_SIZE		(1 << GENEVE_SC_LLT_SHIFT)
 #define GENEVE_FE_IS_DYNAMIC(_fe) \
-    ((_fe)->gnvfe_flags & GENEVE_FE_FLAG_DYNAMIC)
-
-#define GENEVE_SC_FTABLE_SHIFT		9
-#define GENEVE_SC_FTABLE_SIZE		(1 << GENEVE_SC_FTABLE_SHIFT)
-#define GENEVE_SC_FTABLE_MASK		(GENEVE_SC_FTABLE_SIZE - 1)
-#define GENEVE_SC_FTABLE_HASH(_sc, _mac)	\
-    (geneve_mac_hash(_sc, _mac) % GENEVE_SC_FTABLE_SIZE)
-
-LIST_HEAD(geneve_ftable_head, gnv_ftable_entry);
+    (((_fe)->gnvfe_lle.la_flags & LLE_STATIC) == 0)
 
 struct geneve_statistics {
-	uint32_t	ftable_nospace;
-	uint32_t	ftable_lock_upgrade_failed;
+	uint32_t	llt_nospace;
+	uint32_t	llt_lock_upgrade_failed;
 	counter_u64_t	txcsum;
 	counter_u64_t	tso;
 	counter_u64_t	rxcsum;
@@ -213,14 +203,9 @@ struct geneve_softc {
 	enum ifla_geneve_df		gnv_df;
 
 	/* Lookup table from MAC address to forwarding entry. */
-	uint32_t			gnv_ftable_cnt;
-	uint32_t			gnv_ftable_max;
-	uint32_t			gnv_ftable_timeout;
-	uint32_t			gnv_ftable_hash_key;
-	struct geneve_ftable_head	*gnv_ftable;
-
-	/* Derived from gnv_dst_addr. */
-	struct gnv_ftable_entry		gnv_default_fe;
+	uint32_t			gnv_llt_timeout;
+	uint32_t			gnv_llt_hash_key;
+	struct lltable			*gnv_llt;
 
 	struct ip_moptions		*gnv_im4o;
 	struct ip6_moptions		*gnv_im6o;
@@ -299,30 +284,45 @@ struct nl_parsed_geneve {
 };
 
 /* The multicast-based learning parts of the code are taken from if_vxlan */
-static int	geneve_ftable_addr_cmp(const uint8_t *, const uint8_t *);
-static void	geneve_ftable_init(struct geneve_softc *);
-static void	geneve_ftable_fini(struct geneve_softc *);
-static void	geneve_ftable_flush(struct geneve_softc *, int);
-static void	geneve_ftable_expire(struct geneve_softc *);
-static int	geneve_ftable_update_locked(struct geneve_softc *,
+static int	geneve_llt_addr_cmp(const uint8_t *, const uint8_t *);
+static void	geneve_llt_init(struct geneve_softc *);
+static void	geneve_llt_fini(struct geneve_softc *);
+static void	geneve_llt_flush(struct geneve_softc *, bool);
+static void	geneve_llt_expire(struct geneve_softc *);
+static int	geneve_llt_count(struct geneve_softc *);
+static int	geneve_llt_update_locked(struct geneve_softc *,
 		    const union sockaddr_union *, const uint8_t *,
 		    struct rm_priotracker *);
-static int	geneve_ftable_learn(struct geneve_softc *,
+static int	geneve_llt_learn(struct geneve_softc *,
 		    const struct sockaddr *, const uint8_t *);
 
-static struct gnv_ftable_entry *
-		geneve_ftable_entry_alloc(void);
-static void	geneve_ftable_entry_free(struct gnv_ftable_entry *);
-static void	geneve_ftable_entry_init(struct geneve_softc *,
-		    struct gnv_ftable_entry *, const uint8_t *,
-		    const struct sockaddr *, uint32_t);
-static void	geneve_ftable_entry_destroy(struct geneve_softc *,
-		    struct gnv_ftable_entry *);
-static int	geneve_ftable_entry_insert(struct geneve_softc *,
-		    struct gnv_ftable_entry *);
-static struct gnv_ftable_entry *
-		geneve_ftable_entry_lookup(struct geneve_softc *,
-		    const uint8_t *);
+static struct gnv_lle *
+		geneve_lle_alloc(struct geneve_softc *, const uint8_t *);
+static void	geneve_lle_free(struct geneve_softc *, struct gnv_lle *);
+static void	geneve_lle_init(struct geneve_softc *, struct gnv_lle *,
+		    const uint8_t *, const struct sockaddr *);
+static int	geneve_lle_insert(struct geneve_softc *, struct gnv_lle *);
+static struct gnv_lle *
+		geneve_lle_lookup(struct geneve_softc *, const uint8_t *);
+static struct llentry *geneve_llt_lookup(struct lltable *, u_int,
+		    const struct sockaddr *);
+static struct llentry *geneve_llt_alloc(struct lltable *, u_int,
+		    const struct sockaddr *);
+static void	geneve_llt_delete(struct lltable *, struct llentry *);
+static void	geneve_llt_prefix_free(struct lltable *,
+		    const struct sockaddr *, const struct sockaddr *, u_int);
+static int	geneve_llt_dump_entry(struct lltable *, struct llentry *,
+		    struct sysctl_req *);
+static uint32_t	geneve_llt_hash(const struct llentry *, uint32_t);
+static void	geneve_llt_free_entry(struct lltable *, struct llentry *);
+static void	geneve_llt_fill_sa_entry(const struct llentry *,
+		    struct sockaddr *);
+static void	geneve_llentry_free(struct llentry *);
+static void	geneve_llentry_free_epoch(epoch_context_t);
+static bool	geneve_llt_flush_match(struct lltable *, struct llentry *,
+		    void *);
+static bool	geneve_llt_expire_match(struct lltable *, struct llentry *,
+		    void *);
 
 static struct geneve_socket *
 		geneve_socket_alloc(union sockaddr_union *laddr);
@@ -381,7 +381,7 @@ static void	geneve_teardown_locked(struct geneve_softc *);
 static void	geneve_teardown(struct geneve_softc *);
 static void	geneve_timer(void *);
 
-static int	geneve_flush_ftable(struct geneve_softc *, bool);
+static int	geneve_flush_llt(struct geneve_softc *, bool);
 static uint16_t	geneve_get_local_port(struct geneve_softc *);
 static uint16_t	geneve_get_remote_port(struct geneve_softc *);
 
@@ -409,13 +409,13 @@ static int	geneve_set_collect_metadata_nl(struct geneve_softc *,
 		    struct nl_pstate *, bool);
 static int	geneve_set_learn_nl(struct geneve_softc *, struct nl_pstate *,
 		    bool);
-static int	geneve_set_ftable_max_nl(struct geneve_softc *, struct nl_pstate *,
+static int	geneve_set_llt_max_nl(struct geneve_softc *, struct nl_pstate *,
 		    uint32_t);
-static int	geneve_set_ftable_timeout_nl(struct geneve_softc *,
+static int	geneve_set_llt_timeout_nl(struct geneve_softc *,
 		    struct nl_pstate *, uint32_t);
 static int	geneve_set_mc_if_nl(struct geneve_softc *, struct nl_pstate *,
 		    char *);
-static int	geneve_flush_ftable_nl(struct geneve_softc *, struct nl_pstate *,
+static int	geneve_flush_llt_nl(struct geneve_softc *, struct nl_pstate *,
 		    bool);
 static void	geneve_get_local_addr_nl(struct geneve_softc *, struct nl_writer *);
 static void	geneve_get_remote_addr_nl(struct geneve_softc *, struct nl_writer *);
@@ -468,7 +468,8 @@ static int	geneve_clone_create_nl(struct if_clone *, char *, size_t,
 static int	geneve_clone_modify_nl(struct ifnet *, struct ifc_data_nl *);
 static void	geneve_clone_dump_nl(struct ifnet *, struct nl_writer *);
 
-static uint32_t geneve_mac_hash(struct geneve_softc *, const uint8_t *);
+static uint32_t geneve_mac_hash(struct geneve_softc *, const uint8_t *,
+		    uint32_t);
 static int	geneve_media_change(struct ifnet *);
 static void	geneve_media_status(struct ifnet *, struct ifmediareq *);
 
@@ -511,18 +512,18 @@ static struct mtx geneve_list_mtx;
 static LIST_HEAD(, geneve_socket) geneve_socket_list = LIST_HEAD_INITIALIZER(geneve_socket_list);
 
 /* Default maximum number of addresses in the forwarding table. */
-#define GENEVE_FTABLE_MAX	2000
+#define GENEVE_LLT_MAX		2000
 
 /* Timeout (in seconds) of addresses learned in the forwarding table. */
-#define GENEVE_FTABLE_TIMEOUT	(20 * 60)
+#define GENEVE_LLT_TIMEOUT	(20 * 60)
 
 /* Maximum timeout (in seconds) of addresses learned in the forwarding table. */
-#define GENEVE_FTABLE_MAX_TIMEOUT	(60 * 60 * 24)
+#define GENEVE_LLT_MAX_TIMEOUT	(60 * 60 * 24)
 
 /* Number of seconds between pruning attempts of the forwarding table. */
-#define GENEVE_FTABLE_PRUNE	(5 * 60)
+#define GENEVE_LLT_PRUNE	(5 * 60)
 
-static int geneve_ftable_prune_period = GENEVE_FTABLE_PRUNE;
+static int geneve_llt_prune_period = GENEVE_LLT_PRUNE;
 
 #define _OUT(_field)	offsetof(struct nl_parsed_geneve, _field)
 static const struct nlattr_parser nla_p_geneve_create[] = {
@@ -560,7 +561,7 @@ static const struct nlhdr_parser *all_parsers[] = {
 };
 
 static int
-geneve_ftable_addr_cmp(const uint8_t *a, const uint8_t *b)
+geneve_llt_addr_cmp(const uint8_t *a, const uint8_t *b)
 {
 	int i, d;
 
@@ -571,68 +572,71 @@ geneve_ftable_addr_cmp(const uint8_t *a, const uint8_t *b)
 }
 
 static void
-geneve_ftable_init(struct geneve_softc *sc)
+geneve_llt_init(struct geneve_softc *sc)
 {
-	int i;
+	struct lltable *llt;
 
-	sc->gnv_ftable = malloc(sizeof(struct geneve_ftable_head) *
-	    GENEVE_SC_FTABLE_SIZE, M_GENEVE, M_ZERO | M_WAITOK);
-
-	for (i = 0; i < GENEVE_SC_FTABLE_SIZE; i++)
-		LIST_INIT(&sc->gnv_ftable[i]);
-	sc->gnv_ftable_hash_key = arc4random();
+	sc->gnv_llt_hash_key = arc4random();
+	llt = lltable_allocate_htbl(GENEVE_SC_LLT_SIZE);
+	llt->llt_af = AF_BRIDGE;
+	llt->llt_ifp = sc->gnv_ifp;
+	llt->llt_maxentries = GENEVE_LLT_MAX;
+	llt->llt_lookup = geneve_llt_lookup;
+	llt->llt_alloc_entry = geneve_llt_alloc;
+	llt->llt_delete_entry = geneve_llt_delete;
+	llt->llt_prefix_free = geneve_llt_prefix_free;
+	llt->llt_dump_entry = geneve_llt_dump_entry;
+	llt->llt_hash = geneve_llt_hash;
+	llt->llt_free_entry = geneve_llt_free_entry;
+	llt->llt_fill_sa_entry = geneve_llt_fill_sa_entry;
+	sc->gnv_llt = llt;
+	lltable_link(llt);
 }
 
 static void
-geneve_ftable_fini(struct geneve_softc *sc)
+geneve_llt_fini(struct geneve_softc *sc)
 {
-	int i;
-
-	for (i = 0; i < GENEVE_SC_FTABLE_SIZE; i++) {
-		KASSERT(LIST_EMPTY(&sc->gnv_ftable[i]),
-		    ("%s: geneve %p ftable[%d] not empty", __func__, sc, i));
-	}
-	MPASS(sc->gnv_ftable_cnt == 0);
-
-	free(sc->gnv_ftable, M_GENEVE);
-	sc->gnv_ftable = NULL;
-}
-
-static void
-geneve_ftable_flush(struct geneve_softc *sc, int all)
-{
-	struct gnv_ftable_entry *fe, *tfe;
-
-	for (int i = 0; i < GENEVE_SC_FTABLE_SIZE; i++) {
-		LIST_FOREACH_SAFE(fe, &sc->gnv_ftable[i], gnvfe_hash, tfe) {
-			if (all || GENEVE_FE_IS_DYNAMIC(fe))
-				geneve_ftable_entry_destroy(sc, fe);
-		}
-	}
-}
-
-static void
-geneve_ftable_expire(struct geneve_softc *sc)
-{
-	struct gnv_ftable_entry *fe, *tfe;
-
-	GENEVE_LOCK_WASSERT(sc);
-
-	for (int i = 0; i < GENEVE_SC_FTABLE_SIZE; i++) {
-		LIST_FOREACH_SAFE(fe, &sc->gnv_ftable[i], gnvfe_hash, tfe) {
-			if (GENEVE_FE_IS_DYNAMIC(fe) &&
-			    time_uptime >= fe->gnvfe_expire)
-				geneve_ftable_entry_destroy(sc, fe);
-		}
-	}
+	MPASS(sc->gnv_llt->llt_entries == 0);
+	lltable_free(sc->gnv_llt);
+	sc->gnv_llt = NULL;
 }
 
 static int
-geneve_ftable_update_locked(struct geneve_softc *sc,
+geneve_llt_count(struct geneve_softc *sc)
+{
+	int count;
+
+	LLTABLE_LOCK(sc->gnv_llt);
+	count = sc->gnv_llt->llt_entries;
+	LLTABLE_UNLOCK(sc->gnv_llt);
+	return (count);
+}
+
+static void
+geneve_llt_flush(struct geneve_softc *sc, bool all)
+{
+
+	if (sc->gnv_llt == NULL)
+		return;
+
+	lltable_delete_conditional(sc->gnv_llt,
+	    geneve_llt_flush_match, &all);
+}
+
+static void
+geneve_llt_expire(struct geneve_softc *sc)
+{
+	GENEVE_LOCK_WASSERT(sc);
+	lltable_delete_conditional(sc->gnv_llt,
+	    geneve_llt_expire_match, NULL);
+}
+
+static int
+geneve_llt_update_locked(struct geneve_softc *sc,
     const union sockaddr_union *unsa, const uint8_t *mac,
     struct rm_priotracker *tracker)
 {
-	struct gnv_ftable_entry *fe;
+	struct gnv_lle *fe;
 	int error;
 
 	GENEVE_LOCK_ASSERT(sc);
@@ -643,9 +647,9 @@ again:
 	 * so, update it, otherwise create a new one. We may have to upgrade
 	 * the lock if we have to change or create an entry.
 	 */
-	fe = geneve_ftable_entry_lookup(sc, mac);
+	fe = geneve_lle_lookup(sc, mac);
 	if (fe != NULL) {
-		fe->gnvfe_expire = time_uptime + sc->gnv_ftable_timeout;
+		fe->gnvfe_lle.la_expire = time_uptime + sc->gnv_llt_timeout;
 
 		if (!GENEVE_FE_IS_DYNAMIC(fe) ||
 		    geneve_sockaddr_in_equal(&fe->gnvfe_raddr, &unsa->sa))
@@ -653,7 +657,7 @@ again:
 		if (!GENEVE_LOCK_WOWNED(sc)) {
 			GENEVE_RUNLOCK(sc, tracker);
 			GENEVE_WLOCK(sc);
-			sc->gnv_stats.ftable_lock_upgrade_failed++;
+			sc->gnv_stats.llt_lock_upgrade_failed++;
 			goto again;
 		}
 		geneve_sockaddr_in_copy(&fe->gnvfe_raddr, &unsa->sa);
@@ -663,30 +667,28 @@ again:
 	if (!GENEVE_LOCK_WOWNED(sc)) {
 		GENEVE_RUNLOCK(sc, tracker);
 		GENEVE_WLOCK(sc);
-		sc->gnv_stats.ftable_lock_upgrade_failed++;
+		sc->gnv_stats.llt_lock_upgrade_failed++;
 		goto again;
 	}
 
-	if (sc->gnv_ftable_cnt >= sc->gnv_ftable_max) {
-		sc->gnv_stats.ftable_nospace++;
-		return (ENOSPC);
-	}
-
-	fe = geneve_ftable_entry_alloc();
+	fe = geneve_lle_alloc(sc, mac);
 	if (fe == NULL)
 		return (ENOMEM);
 
-	geneve_ftable_entry_init(sc, fe, mac, &unsa->sa, GENEVE_FE_FLAG_DYNAMIC);
+	geneve_lle_init(sc, fe, mac, &unsa->sa);
 
-	/* The prior lookup failed, so the insert should not. */
-	error = geneve_ftable_entry_insert(sc, fe);
-	MPASS(error == 0);
+	error = geneve_lle_insert(sc, fe);
+	if (error != 0) {
+		geneve_lle_free(sc, fe);
+		if (error == ENOSPC)
+			sc->gnv_stats.llt_nospace++;
+	}
 
 	return (error);
 }
 
 static int
-geneve_ftable_learn(struct geneve_softc *sc, const struct sockaddr *sa,
+geneve_llt_learn(struct geneve_softc *sc, const struct sockaddr *sa,
     const uint8_t *mac)
 {
 	struct rm_priotracker tracker;
@@ -709,106 +711,272 @@ geneve_ftable_learn(struct geneve_softc *sc, const struct sockaddr *sa,
 #endif
 
 	GENEVE_RLOCK(sc, &tracker);
-	error = geneve_ftable_update_locked(sc, &unsa, mac, &tracker);
+	error = geneve_llt_update_locked(sc, &unsa, mac, &tracker);
 	GENEVE_UNLOCK(sc, &tracker);
 
 	return (error);
 }
 
-static struct gnv_ftable_entry *
-geneve_ftable_entry_alloc(void)
+static struct gnv_lle *
+geneve_lle_alloc(struct geneve_softc *sc, const uint8_t *mac)
 {
-	struct gnv_ftable_entry *fe;
+	struct sockaddr_dl sdl;
+	struct gnv_lle *fe;
 
-	fe = malloc(sizeof(*fe), M_GENEVE, M_ZERO | M_NOWAIT);
+	memset(&sdl, 0, sizeof(sdl));
+	sdl.sdl_len = offsetof(struct sockaddr_dl, sdl_data) + ETHER_ADDR_LEN;
+	sdl.sdl_family = AF_LINK;
+	sdl.sdl_alen = ETHER_ADDR_LEN;
+	memcpy(LLADDR(&sdl), mac, ETHER_ADDR_LEN);
+	fe = (struct gnv_lle *)lltable_alloc_entry(sc->gnv_llt, 0,
+	    (struct sockaddr *)&sdl);
 
 	return (fe);
 }
 
 static void
-geneve_ftable_entry_free(struct gnv_ftable_entry *fe)
+geneve_lle_free(struct geneve_softc *sc, struct gnv_lle *fe)
 {
 
-	free(fe, M_GENEVE);
+	LLE_WLOCK(&fe->gnvfe_lle);
+	lltable_free_entry(sc->gnv_llt, &fe->gnvfe_lle);
 }
 
 static void
-geneve_ftable_entry_init(struct geneve_softc *sc, struct gnv_ftable_entry *fe,
-    const uint8_t *mac, const struct sockaddr *sa, uint32_t flags)
+geneve_lle_init(struct geneve_softc *sc,
+    struct gnv_lle *fe, const uint8_t *mac, const struct sockaddr *sa)
 {
 
-	fe->gnvfe_flags = flags;
-	fe->gnvfe_expire = time_uptime + sc->gnv_ftable_timeout;
-	memcpy(fe->gnvfe_mac, mac, ETHER_ADDR_LEN);
+	memcpy(fe->gnvfe_lle.r_key.l2seg.mac, mac, ETHER_ADDR_LEN);
+	fe->gnvfe_lle.la_flags &= ~LLE_STATIC;
+	fe->gnvfe_lle.la_expire = time_uptime + sc->gnv_llt_timeout;
 	geneve_sockaddr_copy(&fe->gnvfe_raddr, sa);
 }
 
-static void
-geneve_ftable_entry_destroy(struct geneve_softc *sc,
-    struct gnv_ftable_entry *fe)
-{
-
-	sc->gnv_ftable_cnt--;
-	LIST_REMOVE(fe, gnvfe_hash);
-	geneve_ftable_entry_free(fe);
-}
-
 static int
-geneve_ftable_entry_insert(struct geneve_softc *sc,
-    struct gnv_ftable_entry *fe)
+geneve_lle_insert(struct geneve_softc *sc,
+    struct gnv_lle *fe)
 {
-	struct gnv_ftable_entry *lfe;
-	uint32_t hash;
-	int dir;
+	int error;
 
 	GENEVE_LOCK_WASSERT(sc);
-	hash = GENEVE_SC_FTABLE_HASH(sc, fe->gnvfe_mac);
-
-	lfe = LIST_FIRST(&sc->gnv_ftable[hash]);
-	if (lfe == NULL) {
-		LIST_INSERT_HEAD(&sc->gnv_ftable[hash], fe, gnvfe_hash);
-		goto out;
-	}
-
-	do {
-		dir = geneve_ftable_addr_cmp(fe->gnvfe_mac, lfe->gnvfe_mac);
-		if (dir == 0)
-			return (EEXIST);
-		if (dir > 0) {
-			LIST_INSERT_BEFORE(lfe, fe, gnvfe_hash);
-			goto out;
-		} else if (LIST_NEXT(lfe, gnvfe_hash) == NULL) {
-			LIST_INSERT_AFTER(lfe, fe, gnvfe_hash);
-			goto out;
-		} else
-			lfe = LIST_NEXT(lfe, gnvfe_hash);
-	} while (lfe != NULL);
-
-out:
-	sc->gnv_ftable_cnt++;
-
-	return (0);
+	LLTABLE_LOCK(sc->gnv_llt);
+	error = lltable_link_entry(sc->gnv_llt, &fe->gnvfe_lle);
+	LLTABLE_UNLOCK(sc->gnv_llt);
+	return (error < 0 ? ENOSPC : 0);
 }
 
-static struct gnv_ftable_entry *
-geneve_ftable_entry_lookup(struct geneve_softc *sc, const uint8_t *mac)
+static struct gnv_lle *
+geneve_lle_lookup(struct geneve_softc *sc, const uint8_t *mac)
 {
-	struct gnv_ftable_entry *fe;
-	uint32_t hash;
-	int dir;
+	struct epoch_tracker et;
+	struct sockaddr_dl sdl;
+	struct llentry *lle;
 
 	GENEVE_LOCK_ASSERT(sc);
 
-	hash = GENEVE_SC_FTABLE_HASH(sc, mac);
-	LIST_FOREACH(fe, &sc->gnv_ftable[hash], gnvfe_hash) {
-		dir = geneve_ftable_addr_cmp(mac, fe->gnvfe_mac);
-		if (dir == 0)
-			return (fe);
-		if (dir > 0)
+	memset(&sdl, 0, sizeof(sdl));
+	sdl.sdl_len = offsetof(struct sockaddr_dl, sdl_data) + ETHER_ADDR_LEN;
+	sdl.sdl_family = AF_LINK;
+	sdl.sdl_alen = ETHER_ADDR_LEN;
+	memcpy(LLADDR(&sdl), mac, ETHER_ADDR_LEN);
+	NET_EPOCH_ENTER(et);
+	lle = lla_lookup(sc->gnv_llt, LLE_UNLOCKED, (struct sockaddr *)&sdl);
+	NET_EPOCH_EXIT(et);
+	if (lle == NULL)
+		return (NULL);
+	return ((struct gnv_lle *)lle);
+}
+
+static struct llentry *
+geneve_llt_lookup(struct lltable *llt, u_int flags, const struct sockaddr *sa)
+{
+	const struct sockaddr_dl *sdl;
+	struct geneve_softc *sc;
+	struct llentry *lle;
+	uint32_t hash;
+
+	if (sa->sa_family != AF_LINK)
+		return (NULL);
+	sdl = (const struct sockaddr_dl *)sa;
+	if (sdl->sdl_alen != ETHER_ADDR_LEN ||
+	    sdl->sdl_len < offsetof(struct sockaddr_dl, sdl_data) +
+	    ETHER_ADDR_LEN)
+		return (NULL);
+	KASSERT((flags & (LLE_UNLOCKED | LLE_EXCLUSIVE)) !=
+	    (LLE_UNLOCKED | LLE_EXCLUSIVE),
+	    ("invalid llentry lookup flags %#x", flags));
+
+	LLTABLE_RLOCK_ASSERT(llt);
+	sc = llt->llt_ifp->if_softc;
+	hash = geneve_mac_hash(sc, (const uint8_t *)LLADDR(sdl),
+	    sc->gnv_vni) % llt->llt_hsize;
+	CK_LIST_FOREACH(lle, &llt->lle_head[hash], lle_next) {
+		if ((lle->la_flags & LLE_DELETED) != 0)
+			continue;
+		if (lle->r_key.l2seg.id != sc->gnv_vni)
+			continue;
+		if (geneve_llt_addr_cmp(LLADDR(sdl),
+		    lle->r_key.l2seg.mac) == 0)
 			break;
 	}
+	if (lle == NULL || (flags & LLE_UNLOCKED) != 0)
+		return (lle);
+	if ((flags & LLE_EXCLUSIVE) != 0)
+		LLE_WLOCK(lle);
+	else
+		LLE_RLOCK(lle);
+	if ((lle->la_flags & LLE_LINKED) == 0) {
+		if ((flags & LLE_EXCLUSIVE) != 0)
+			LLE_WUNLOCK(lle);
+		else
+			LLE_RUNLOCK(lle);
+		return (NULL);
+	}
+	return (lle);
+}
 
-	return (NULL);
+static struct llentry *
+geneve_llt_alloc(struct lltable *llt, u_int flags, const struct sockaddr *sa)
+{
+	const struct sockaddr_dl *sdl;
+	struct geneve_softc *sc;
+	struct gnv_lle *fe;
+
+	if (sa->sa_family != AF_LINK)
+		return (NULL);
+	sdl = (const struct sockaddr_dl *)sa;
+	if (sdl->sdl_alen != ETHER_ADDR_LEN ||
+	    sdl->sdl_len < offsetof(struct sockaddr_dl, sdl_data) +
+	    ETHER_ADDR_LEN)
+		return (NULL);
+	sc = llt->llt_ifp->if_softc;
+	fe = malloc(sizeof(*fe), M_GENEVE, M_NOWAIT | M_ZERO);
+	if (fe == NULL)
+		return (NULL);
+	llentry_init(&fe->gnvfe_lle, geneve_llentry_free);
+	fe->gnvfe_lle.lle_tbl = llt;
+	fe->gnvfe_lle.la_flags = flags;
+	memcpy(fe->gnvfe_lle.r_key.l2seg.mac, LLADDR(sdl),
+	    ETHER_ADDR_LEN);
+	fe->gnvfe_lle.r_key.l2seg.id = sc->gnv_vni;
+
+	return (&fe->gnvfe_lle);
+}
+
+static void
+geneve_llt_delete(struct lltable *llt, struct llentry *lle)
+{
+	struct geneve_softc *sc;
+	bool locked;
+
+	LLE_WLOCK_ASSERT(lle);
+	sc = llt->llt_ifp->if_softc;
+	locked = GENEVE_LOCK_WOWNED(sc);
+	if (!locked)
+		GENEVE_WLOCK(sc);
+	lle->la_flags |= LLE_DELETED;
+	llentry_free(lle);
+	if (!locked)
+		GENEVE_WUNLOCK(sc);
+}
+
+static void
+geneve_llt_prefix_free(struct lltable *llt __unused,
+    const struct sockaddr *addr __unused, const struct sockaddr *mask __unused,
+    u_int flags __unused)
+{
+}
+
+static int
+geneve_llt_dump_entry(struct lltable *llt __unused,
+    struct llentry *lle __unused, struct sysctl_req *wr __unused)
+{
+
+	return (EAFNOSUPPORT);
+}
+
+static uint32_t
+geneve_llt_hash(const struct llentry *lle, uint32_t hsize)
+{
+	struct geneve_softc *sc;
+
+	sc = lle->lle_tbl->llt_ifp->if_softc;
+	return (geneve_mac_hash(sc, lle->r_key.l2seg.mac,
+	    lle->r_key.l2seg.id) % hsize);
+}
+
+static void
+geneve_llt_free_entry(struct lltable *llt __unused, struct llentry *lle)
+{
+
+	LLE_WLOCK_ASSERT(lle);
+	llentry_free(lle);
+}
+
+static void
+geneve_llt_fill_sa_entry(const struct llentry *lle, struct sockaddr *sa)
+{
+	struct sockaddr_dl *sdl;
+
+	sdl = (struct sockaddr_dl *)sa;
+	memset(sdl, 0, sizeof(*sdl));
+	sdl->sdl_family = AF_LINK;
+	sdl->sdl_len = offsetof(struct sockaddr_dl, sdl_data) + ETHER_ADDR_LEN;
+	sdl->sdl_index = lle->lle_tbl->llt_ifp->if_index;
+	sdl->sdl_type = lle->lle_tbl->llt_ifp->if_type;
+	sdl->sdl_alen = ETHER_ADDR_LEN;
+	memcpy(LLADDR(sdl), lle->r_key.l2seg.mac, ETHER_ADDR_LEN);
+}
+
+static void
+geneve_llentry_free(struct llentry *lle)
+{
+
+	LLE_WUNLOCK(lle);
+	NET_EPOCH_CALL(geneve_llentry_free_epoch, &lle->lle_epoch_ctx);
+}
+
+static void
+geneve_llentry_free_epoch(epoch_context_t ctx)
+{
+	struct llentry *lle;
+
+	lle = __containerof(ctx, struct llentry, lle_epoch_ctx);
+	LLE_LOCK_DESTROY(lle);
+	LLE_REQ_DESTROY(lle);
+	free(lle, M_GENEVE);
+}
+
+static bool
+geneve_llt_flush_match(struct lltable *llt, struct llentry *lle,
+    void *arg)
+{
+	struct geneve_softc *sc;
+	bool all;
+
+	sc = llt->llt_ifp->if_softc;
+	GENEVE_LOCK_ASSERT(sc);
+	all = *(bool *)arg;
+
+	if (all || GENEVE_FE_IS_DYNAMIC((struct gnv_lle *)lle))
+		return (true);
+
+	return (false);
+}
+
+static bool
+geneve_llt_expire_match(struct lltable *llt, struct llentry *lle,
+    void *arg __unused)
+{
+
+	GENEVE_LOCK_ASSERT((struct geneve_softc *)llt->llt_ifp->if_softc);
+
+	if (time_uptime >= lle->la_expire &&
+	    (GENEVE_FE_IS_DYNAMIC((struct gnv_lle *)lle)))
+	    return (true);
+
+	return (false);
 }
 
 static struct geneve_socket *
@@ -1592,7 +1760,6 @@ geneve_init_complete(struct geneve_softc *sc)
 static void
 geneve_init(void *xsc)
 {
-	static const uint8_t empty_mac[ETHER_ADDR_LEN];
 	struct geneve_softc *sc;
 	struct ifnet *ifp;
 
@@ -1614,13 +1781,9 @@ geneve_init(void *xsc)
 	if (geneve_setup_socket(sc) != 0)
 		goto out;
 
-	/* Initialize the default forwarding entry. */
 	if (sc->gnv_proto == GENEVE_PROTO_ETHER) {
-		geneve_ftable_entry_init(sc, &sc->gnv_default_fe, empty_mac,
-		    &sc->gnv_dst_addr.sa, GENEVE_FE_FLAG_STATIC);
-
 		GENEVE_WLOCK(sc);
-		callout_reset(&sc->gnv_callout, geneve_ftable_prune_period * hz,
+		callout_reset(&sc->gnv_callout, geneve_llt_prune_period * hz,
 		    geneve_timer, sc);
 		GENEVE_WUNLOCK(sc);
 	}
@@ -1729,8 +1892,8 @@ geneve_timer(void *xsc)
 	sc = xsc;
 	GENEVE_LOCK_WASSERT(sc);
 
-	geneve_ftable_expire(sc);
-	callout_schedule(&sc->gnv_callout, geneve_ftable_prune_period * hz);
+	geneve_llt_expire(sc);
+	callout_schedule(&sc->gnv_callout, geneve_llt_prune_period * hz);
 }
 
 static int
@@ -1752,11 +1915,11 @@ geneve_ioctl_ifflags(struct geneve_softc *sc)
 }
 
 static int
-geneve_flush_ftable(struct geneve_softc *sc, bool flush)
+geneve_flush_llt(struct geneve_softc *sc, bool flush)
 {
 
 	GENEVE_WLOCK(sc);
-	geneve_ftable_flush(sc, flush);
+	geneve_llt_flush(sc, flush);
 	GENEVE_WUNLOCK(sc);
 
 	return (0);
@@ -1813,9 +1976,11 @@ geneve_set_vni_nl(struct geneve_softc *sc, struct nl_pstate *npt, uint32_t vni)
 	}
 
 	GENEVE_WLOCK(sc);
-	if (geneve_can_change_config(sc))
+	if (geneve_can_change_config(sc)) {
+		if (sc->gnv_vni != vni && sc->gnv_llt != NULL)
+			geneve_llt_flush(sc, true);
 		sc->gnv_vni = vni;
-	else
+	} else
 		error = EBUSY;
 	GENEVE_WUNLOCK(sc);
 
@@ -2118,37 +2283,41 @@ geneve_set_learn_nl(struct geneve_softc *sc, struct nl_pstate *npt,
 }
 
 static int
-geneve_set_ftable_max_nl(struct geneve_softc *sc, struct nl_pstate *npt,
+geneve_set_llt_max_nl(struct geneve_softc *sc, struct nl_pstate *npt,
     uint32_t max)
 {
 	int error;
 
 	error = 0;
 	GENEVE_WLOCK(sc);
-	if (max <= GENEVE_FTABLE_MAX)
-		sc->gnv_ftable_max = max;
-	else
+	if (max <= GENEVE_LLT_MAX) {
+		if (sc->gnv_llt != NULL) {
+			LLTABLE_LOCK(sc->gnv_llt);
+			sc->gnv_llt->llt_maxentries = max;
+			LLTABLE_UNLOCK(sc->gnv_llt);
+		}
+	} else
 		error = EINVAL;
 	GENEVE_WUNLOCK(sc);
 
 	if (error == EINVAL)
 		nlmsg_report_err_msg(npt,
 		    "maximum number of entries in the table can not be more than %u",
-		    GENEVE_FTABLE_MAX);
+		    GENEVE_LLT_MAX);
 
 	return (error);
 }
 
 static int
-geneve_set_ftable_timeout_nl(struct geneve_softc *sc, struct nl_pstate *npt,
+geneve_set_llt_timeout_nl(struct geneve_softc *sc, struct nl_pstate *npt,
     uint32_t timeout)
 {
 	int error;
 
 	error = 0;
 	GENEVE_WLOCK(sc);
-	if (timeout <= GENEVE_FTABLE_MAX_TIMEOUT)
-		sc->gnv_ftable_timeout = timeout;
+	if (timeout <= GENEVE_LLT_MAX_TIMEOUT)
+		sc->gnv_llt_timeout = timeout;
 	else
 		error = EINVAL;
 	GENEVE_WUNLOCK(sc);
@@ -2156,7 +2325,7 @@ geneve_set_ftable_timeout_nl(struct geneve_softc *sc, struct nl_pstate *npt,
 	if (error == EINVAL)
 		nlmsg_report_err_msg(npt,
 		    "maximum timeout for stale entries in the table can not be more than %u",
-		    GENEVE_FTABLE_MAX_TIMEOUT);
+		    GENEVE_LLT_MAX_TIMEOUT);
 
 	return (error);
 }
@@ -2183,11 +2352,11 @@ geneve_set_mc_if_nl(struct geneve_softc *sc, struct nl_pstate *npt,
 }
 
 static int
-geneve_flush_ftable_nl(struct geneve_softc *sc, struct nl_pstate *npt,
+geneve_flush_llt_nl(struct geneve_softc *sc, struct nl_pstate *npt,
     bool flush)
 {
 
-	return (geneve_flush_ftable(sc, flush));
+	return (geneve_flush_llt(sc, flush));
 }
 
 static void
@@ -2787,7 +2956,7 @@ geneve_transmit(struct ifnet *ifp, struct mbuf *m)
 	struct rm_priotracker tracker;
 	union sockaddr_union unsa;
 	struct geneve_softc *sc;
-	struct gnv_ftable_entry *fe;
+	struct gnv_lle *fe;
 	struct ifnet *mcifp;
 	struct ether_header *eh;
 	uint32_t af;
@@ -2817,10 +2986,11 @@ geneve_transmit(struct ifnet *ifp, struct mbuf *m)
 
 		ETHER_BPF_MTAP(ifp, m);
 		if ((m->m_flags & (M_BCAST | M_MCAST)) == 0)
-			fe = geneve_ftable_entry_lookup(sc, eh->ether_dhost);
+			fe = geneve_lle_lookup(sc, eh->ether_dhost);
 		if (fe == NULL)
-			fe = &sc->gnv_default_fe;
-		geneve_sockaddr_copy(&unsa, &fe->gnvfe_raddr.sa);
+			geneve_sockaddr_copy(&unsa, &sc->gnv_dst_addr.sa);
+		else
+			geneve_sockaddr_copy(&unsa, &fe->gnvfe_raddr.sa);
 	} else
 		geneve_sockaddr_copy(&unsa, &sc->gnv_dst_addr.sa);
 
@@ -3102,7 +3272,7 @@ geneve_input_ether(struct geneve_softc *sc, struct mbuf **m0,
 	eh = mtod(m, struct ether_header *);
 	info->ethertype = ntohs(eh->ether_type);
 	if (sc->gnv_flags & GENEVE_FLAG_LEARN)
-		geneve_ftable_learn(sc, sa, eh->ether_shost);
+		geneve_llt_learn(sc, sa, eh->ether_shost);
 
 	return (0);
 }
@@ -3219,8 +3389,7 @@ geneve_set_default_config(struct geneve_softc *sc)
 
 	sc->gnv_proto = GENEVE_PROTO_ETHER;
 
-	sc->gnv_ftable_max = GENEVE_FTABLE_MAX;
-	sc->gnv_ftable_timeout = GENEVE_FTABLE_TIMEOUT;
+	sc->gnv_llt_timeout = GENEVE_LLT_TIMEOUT;
 }
 
 static int
@@ -3459,13 +3628,13 @@ geneve_clone_modify_nl(struct ifnet *ifp, struct ifc_data_nl *ifd)
 		error = geneve_set_learn_nl(sc, npt, params.ifla_ftable_learn);
 
 	if (error == 0 && nl_has_attr(&bm, IFLA_GENEVE_FTABLE_FLUSH))
-		error = geneve_flush_ftable_nl(sc, npt, params.ifla_ftable_flush);
+		error = geneve_flush_llt_nl(sc, npt, params.ifla_ftable_flush);
 
 	if (error == 0 && nl_has_attr(&bm, IFLA_GENEVE_FTABLE_MAX))
-		error = geneve_set_ftable_max_nl(sc, npt, params.ifla_ftable_max);
+		error = geneve_set_llt_max_nl(sc, npt, params.ifla_ftable_max);
 
 	if (error == 0 && nl_has_attr(&bm, IFLA_GENEVE_FTABLE_TIMEOUT))
-		error = geneve_set_ftable_timeout_nl(sc, npt, params.ifla_ftable_timeout);
+		error = geneve_set_llt_timeout_nl(sc, npt, params.ifla_ftable_timeout);
 
 	if (error == 0 && nl_has_attr(&bm, IFLA_GENEVE_MC_IFNAME))
 		error = geneve_set_mc_if_nl(sc, npt, params.ifla_mc_ifname);
@@ -3482,6 +3651,7 @@ geneve_clone_dump_nl(struct ifnet *ifp, struct nl_writer *nw)
 	struct geneve_softc *sc;
 	struct rm_priotracker tracker;
 	int off, off2;
+	uint32_t llt_count, llt_max;
 
 	nlattr_add_u32(nw, IFLA_LINK, ifp->if_index);
 	nlattr_add_string(nw, IFLA_IFNAME, ifp->if_xname);
@@ -3524,12 +3694,18 @@ geneve_clone_dump_nl(struct ifnet *ifp, struct nl_writer *nw)
 
 	nlattr_add_bool(nw, IFLA_GENEVE_FTABLE_LEARN,
 	    sc->gnv_flags & GENEVE_FLAG_LEARN);
-	nlattr_add_u32(nw, IFLA_GENEVE_FTABLE_MAX, sc->gnv_ftable_max);
-	nlattr_add_u32(nw, IFLA_GENEVE_FTABLE_TIMEOUT, sc->gnv_ftable_timeout);
-	nlattr_add_u32(nw, IFLA_GENEVE_FTABLE_COUNT, sc->gnv_ftable_cnt);
-	nlattr_add_u32(nw, IFLA_GENEVE_FTABLE_NOSPACE_CNT, sc->gnv_stats.ftable_nospace);
+	llt_max = GENEVE_LLT_MAX;
+	llt_count = 0;
+	if (sc->gnv_llt != NULL) {
+		llt_max = sc->gnv_llt->llt_maxentries;
+		llt_count = geneve_llt_count(sc);
+	}
+	nlattr_add_u32(nw, IFLA_GENEVE_FTABLE_MAX, llt_max);
+	nlattr_add_u32(nw, IFLA_GENEVE_FTABLE_TIMEOUT, sc->gnv_llt_timeout);
+	nlattr_add_u32(nw, IFLA_GENEVE_FTABLE_COUNT, llt_count);
+	nlattr_add_u32(nw, IFLA_GENEVE_FTABLE_NOSPACE_CNT, sc->gnv_stats.llt_nospace);
 	nlattr_add_u32(nw, IFLA_GENEVE_FTABLE_LOCK_UP_FAIL_CNT,
-	    sc->gnv_stats.ftable_lock_upgrade_failed);
+	    sc->gnv_stats.llt_lock_upgrade_failed);
 
 	nlattr_add_string(nw, IFLA_GENEVE_MC_IFNAME, sc->gnv_mc_ifname);
 	nlattr_add_u32(nw, IFLA_GENEVE_MC_IFINDEX, sc->gnv_mc_ifindex);
@@ -3574,7 +3750,6 @@ geneve_clone_create(struct if_clone *ifc, char *name, size_t len,
 	if (sc->gnv_proto == GENEVE_PROTO_ETHER) {
 		ifp = if_alloc(IFT_ETHER);
 		ifp->if_flags |= IFF_SIMPLEX | IFF_BROADCAST;
-		geneve_ftable_init(sc);
 		callout_init_rw(&sc->gnv_callout, &sc->gnv_lock, 0);
 	} else if (sc->gnv_proto == GENEVE_PROTO_INHERIT) {
 		ifp = if_alloc(IFT_TUNNEL);
@@ -3590,6 +3765,8 @@ geneve_clone_create(struct if_clone *ifc, char *name, size_t len,
 	sc->gnv_port_hash_key = arc4random();
 
 	ifp->if_softc = sc;
+	if (sc->gnv_proto == GENEVE_PROTO_ETHER)
+		geneve_llt_init(sc);
 	if_initname(ifp, geneve_name, ifd->unit);
 	ifp->if_flags |= IFF_MULTICAST;
 	ifp->if_init = geneve_init;
@@ -3634,13 +3811,14 @@ geneve_clone_destroy(struct if_clone *ifc, struct ifnet *ifp, uint32_t flags)
 	geneve_teardown(sc);
 
 	if (sc->gnv_proto == GENEVE_PROTO_ETHER) {
-		geneve_ftable_flush(sc, 1);
+		GENEVE_WLOCK(sc);
+		geneve_llt_flush(sc, true);
+		GENEVE_WUNLOCK(sc);
 
 		ether_ifdetach(ifp);
+		geneve_llt_fini(sc);
 		if_free(ifp);
 		ifmedia_removeall(&sc->gnv_media);
-
-		geneve_ftable_fini(sc);
 	} else {
 		bpfdetach(ifp);
 		if_detach(ifp);
@@ -3656,9 +3834,10 @@ geneve_clone_destroy(struct if_clone *ifc, struct ifnet *ifp, uint32_t flags)
 
 /* BMV: Taken from if_bridge. */
 static uint32_t
-geneve_mac_hash(struct geneve_softc *sc, const uint8_t *addr)
+geneve_mac_hash(struct geneve_softc *sc, const uint8_t *addr, uint32_t id)
 {
-	uint32_t a = 0x9e3779b9, b = 0x9e3779b9, c = sc->gnv_ftable_hash_key;
+	uint32_t a = 0x9e3779b9, b = 0x9e3779b9;
+	uint32_t c = sc->gnv_llt_hash_key ^ id;
 
 	b += addr[5] << 8;
 	b += addr[4];

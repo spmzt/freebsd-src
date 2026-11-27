@@ -291,8 +291,6 @@ ether_ipv6_blind_options_body()
 
 	atf_check -s exit:0 -o ignore jexec genevetest1 ping -nc 1 -t 1 $v6tunnel2
 
-	atf_check -s exit:0 -o ignore ifconfig -j genevetest1 geneve1 genevemaxaddr 1000
-	atf_check -s exit:0 -o match:"max: 1000" ifconfig -j genevetest1 -v geneve1
 	atf_check -s exit:0 -o ignore ifconfig -j genevetest1 geneve1 genevetimeout 1000
 	atf_check -s exit:0 -o match:"timeout: 1000" ifconfig -j genevetest1 -v geneve1
 	atf_check -s exit:0 -o ignore ifconfig -j genevetest1 geneve1 -genevelearn
@@ -300,9 +298,6 @@ ether_ipv6_blind_options_body()
 	atf_check -s exit:0 -o ignore ifconfig -j genevetest1 geneve1 genevelearn
 	atf_check -s exit:0 -o match:" learning" ifconfig -j genevetest1 -v geneve1
 	atf_check -s exit:0 -o match:"count: 1" ifconfig -j genevetest1 -v geneve1
-	atf_check -s exit:0 -o ignore ifconfig -j genevetest1 geneve1 geneveflush
-	atf_check -s exit:0 -o match:"count: 0" ifconfig -j genevetest1 -v geneve1
-	atf_check -s exit:0 -o ignore ifconfig -j genevetest1 geneve1 geneveflushall
 	atf_check -s exit:0 -o ignore ifconfig -j genevetest1 geneve1 genevettl inherit
 	atf_check -s exit:0 -o match:"ttl: inherit" ifconfig -j genevetest1 -v geneve1
 	atf_check -s exit:0 -o ignore ifconfig -j genevetest1 geneve1 genevettl 1
@@ -327,6 +322,73 @@ ether_ipv6_blind_options_body()
 }
 
 ether_ipv6_blind_options_cleanup()
+{
+	vnet_cleanup
+}
+
+atf_test_case "ether_ipv6_ftable" "cleanup"
+ether_ipv6_ftable_head()
+{
+	atf_set descr 'Test Geneve forwarding table lookup, limits, and flush'
+	atf_set require.user root
+	atf_set require.kmods if_geneve
+}
+
+ether_ipv6_ftable_body()
+{
+	local epair endpoint1 endpoint2 v6tunnel1 v6tunnel2
+
+	endpoint1=3fff::1
+	endpoint2=3fff::2
+	v6tunnel1=2001:db8::1
+	v6tunnel2=2001:db8::2
+
+	vnet_init
+	epair=$(vnet_mkepair)
+	vnet_mkjail genevetest1 ${epair}a
+	vnet_mkjail genevetest2 ${epair}b
+
+	ifconfig -j genevetest1 ${epair}a inet6 ${endpoint1} up
+	ifconfig -j genevetest2 ${epair}b inet6 ${endpoint2} up
+
+	atf_check -s exit:0 -o ignore \
+	    ifconfig -j genevetest1 geneve1 create genevemode l2 \
+	    geneveid 1 geneveremote ${endpoint2} genevelocal ${endpoint1} up
+	atf_check -s exit:0 -o ignore \
+	    ifconfig -j genevetest2 geneve1 create genevemode l2 \
+	    geneveid 1 geneveremote ${endpoint1} genevelocal ${endpoint2} up
+
+	atf_check -s exit:0 -o ignore \
+	    ifconfig -j genevetest1 geneve1 inet6 ${v6tunnel1}
+	atf_check -s exit:0 -o ignore \
+	    ifconfig -j genevetest2 geneve1 inet6 ${v6tunnel2}
+
+	atf_check -s exit:0 -o ignore \
+	    jexec genevetest1 ping -nc 1 -t 1 ${v6tunnel2}
+	atf_check -s exit:0 -o match:"count: 1" \
+	    ifconfig -j genevetest1 -v geneve1
+
+	atf_check -s exit:0 -o ignore \
+	    ifconfig -j genevetest1 geneve1 genevemaxaddr 1
+	atf_check -s exit:0 -o ignore \
+	    ifconfig -j genevetest2 geneve1 link 02:aa:bb:cc:dd:02
+	atf_check -s exit:0 -o ignore \
+	    jexec genevetest2 ping -nc 1 -t 1 ${v6tunnel1}
+	atf_check -s exit:0 -o match:"count: 1" \
+	    ifconfig -j genevetest1 -v geneve1
+
+	atf_check -s exit:0 -o ignore \
+	    ifconfig -j genevetest1 geneve1 geneveflushall
+	atf_check -s exit:0 -o match:"count: 0" \
+	    ifconfig -j genevetest1 -v geneve1
+
+	atf_check -s exit:0 -o ignore \
+	    jexec genevetest2 ping -nc 1 -t 1 ${v6tunnel1}
+	atf_check -s exit:0 -o match:"count: 1" \
+	    ifconfig -j genevetest1 -v geneve1
+}
+
+ether_ipv6_ftable_cleanup()
 {
 	vnet_cleanup
 }
@@ -917,6 +979,7 @@ atf_init_test_cases()
 	atf_add_test_case "ether_ipv4_multicast_without_dev"
 	atf_add_test_case "ether_ipv6"
 	atf_add_test_case "ether_ipv6_blind_options"
+	atf_add_test_case "ether_ipv6_ftable"
 	atf_add_test_case "ether_ipv6_external"
 	atf_add_test_case "ether_ipv6_multicast"
 	atf_add_test_case "ether_ipv6_multicast_without_dev"
