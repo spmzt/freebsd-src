@@ -129,6 +129,30 @@ class TestRtmMultipath(SingleVnetTestTemplate):
             derived_map = {r["gateway"]: r["weight"] for r in routes}
             assert derived_map == desired_map
 
+    @pytest.mark.parametrize("metric,backup_metric", [(1, 101), (20, 120)])
+    @pytest.mark.require_user("root")
+    def test_rtm_multipath6_change_weight_shared_gateway(self, metric, backup_metric):
+        """A weight-only RTM_CHANGE updates the best path through a shared gateway."""
+        gw = "2001:db8::10"
+        for path_metric in (metric, backup_metric):
+            msg = self.rtsock.new_rtm_add(self.PREFIX, gw)
+            msg.rtm_flags = RtConst.RTF_GATEWAY
+            msg.rtm_inits = RtConst.RTV_METRIC | RtConst.RTV_WEIGHT
+            msg.rtm_rmx.rmx_metric = path_metric
+            msg.rtm_rmx.rmx_weight = 1
+            self.rtsock.write_message(msg)
+
+        msg = self.rtsock.new_rtm_change(self.PREFIX, gw)
+        msg.rtm_flags = RtConst.RTF_GATEWAY
+        msg.rtm_inits = RtConst.RTV_WEIGHT
+        msg.rtm_rmx.rmx_weight = 2
+        self.rtsock.write_message(msg)
+
+        paths = sorted(
+            (r["gateway"], r["metric"], r["weight"]) for r in self.get_prefix_routes()
+        )
+        assert paths == [(gw, metric, 2), (gw, backup_metric, 1)]
+
     @pytest.mark.require_user("root")
     def test_rtm_multipath4_add_same_eexist(self):
         """Tests adding same IPv4 gw to the multipath group (EEXIST)"""

@@ -84,6 +84,7 @@ class RtConst:
     RTV_RTT = 0x40
     RTV_RTTVAR = 0x80
     RTV_WEIGHT = 0x100
+    RTV_METRIC = 0x200
 
     @staticmethod
     def get_props(prefix: str) -> List[str]:
@@ -133,7 +134,8 @@ class RtMetrics(Structure):
         ("rmx_pksent", c_ulong),
         ("rmx_weight", c_ulong),
         ("rmx_nhidx", c_ulong),
-        ("rmx_filler", c_ulong * 2),
+        ("rmx_metric", c_ulong),
+        ("rmx_filler", c_ulong * 1),
     ]
 
 

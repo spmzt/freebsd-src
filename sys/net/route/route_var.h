@@ -176,7 +176,8 @@ struct rtentry {
 	};
 
 	int		rte_flags;	/* up/down?, host/net */
-	u_long		rt_weight;	/* absolute weight */ 
+	uint32_t	rt_weight;	/* absolute weight */
+	uint32_t	rt_metric;	/* path metric */
 	struct rtentry	*rt_chain;	/* pointer to next rtentry to delete */
 	struct epoch_context	rt_epoch_ctx;	/* net epoch tracker */
 };

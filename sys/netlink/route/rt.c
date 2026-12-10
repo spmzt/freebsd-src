@@ -253,15 +253,15 @@ dump_rc_nhg(struct nl_writer *nw, const struct route_nhop_data *rnd, struct rtms
 			nlattr_add_u32(nw, NL_RTA_RTFLAGS, rtflags);
 		if (rtflags & RTF_FIXEDMTU)
 			dump_rc_nhop_mtu(nw, wn[i].nh);
-		nlattr_add_u32(nw, NL_RTA_PRIORITY, nhop_get_metric(wn[i].nh));
+		nlattr_add_u32(nw, NL_RTA_PRIORITY, wn[i].metric);
 		nh_expire = nhop_get_expire(wn[i].nh);
 		if (nh_expire > 0)
 			nlattr_add_u32(nw, NL_RTA_EXPIRES, nh_expire - time_uptime);
 		rtnh = nlattr_restore_offset(nw, nh_off, struct rtnexthop);
 
-		if (nh == wn[i].nh) {
+		if (nh == wn[i].nh && wn[i].metric == wn[0].metric) {
 			nhop_weight = wn[i].weight;
-			nhop_metric = nhop_get_metric(wn[i].nh);
+			nhop_metric = wn[i].metric;
 		}
 		/*
 		 * nlattr_add() allocates 4-byte aligned storage, no need to aligh
@@ -314,7 +314,7 @@ dump_rc_nhop(struct nl_writer *nw, const struct route_nhop_data *rnd, struct rtm
 	/* In any case, fill outgoing interface */
 	nlattr_add_u32(nw, NL_RTA_OIF, if_getindex(nh->nh_ifp));
 
-	nlattr_add_u32(nw, NL_RTA_PRIORITY, nhop_get_metric(nh));
+	nlattr_add_u32(nw, NL_RTA_PRIORITY, rnd->rnd_metric);
 	if (rnd->rnd_weight != RT_DEFAULT_WEIGHT)
 		nlattr_add_u32(nw, NL_RTA_WEIGHT, rnd->rnd_weight);
 }
@@ -912,7 +912,6 @@ create_nexthop_one(struct nl_parsed_route *attrs, struct rta_mpath_nh *mpnh,
 	}
 	nhop_set_pxtype_flag(nh, get_pxflag(attrs));
 	nhop_set_rtflags(nh, attrs->rta_rtflags);
-	nhop_set_metric(nh, attrs->rta_metric);
 	if (attrs->rtm_protocol > RTPROT_STATIC)
 		nhop_set_origin(nh, attrs->rtm_protocol);
 
@@ -948,6 +947,7 @@ create_nexthop_from_attrs(struct nl_parsed_route *attrs,
 				break;
 			}
 			wn[i].weight = mpnh->rtnh_weight > 0 ? mpnh->rtnh_weight : 1;
+			wn[i].metric = attrs->rta_metric;
 		}
 		if (error == 0) {
 			struct rib_head *rh = nhop_get_rh(wn[0].nh);
@@ -999,7 +999,6 @@ create_nexthop_from_attrs(struct nl_parsed_route *attrs,
 			nhop_set_broadcast(nh, true);
 		if (attrs->rtm_protocol > RTPROT_STATIC)
 			nhop_set_origin(nh, attrs->rtm_protocol);
-		nhop_set_metric(nh, attrs->rta_metric);
 		nhop_set_pxtype_flag(nh, get_pxflag(attrs));
 		nhop_set_rtflags(nh, attrs->rta_rtflags);
 
@@ -1072,7 +1071,11 @@ rtnl_handle_newroute(struct nlmsghdr *hdr, struct nlpcb *nlp,
 
 	if (!NH_IS_NHGRP(nh) && attrs.rta_weight == 0)
 		attrs.rta_weight = RT_DEFAULT_WEIGHT;
-	struct route_nhop_data rnd = { .rnd_nhop = nh, .rnd_weight = attrs.rta_weight };
+	struct route_nhop_data rnd = {
+		.rnd_nhop = nh,
+		.rnd_weight = attrs.rta_weight,
+		.rnd_metric = attrs.rta_metric,
+	};
 	int op_flags = get_op_flags(hdr->nlmsg_flags);
 
 	error = rib_add_route_px(attrs.rta_table, attrs.rta_dst, attrs.rtm_dst_len,

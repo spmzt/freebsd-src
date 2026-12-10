@@ -203,6 +203,16 @@ get_info_weight(const struct rt_addrinfo *info, uint32_t default_weight)
 	return (weight);
 }
 
+static uint32_t
+get_info_metric(const struct rt_addrinfo *info)
+{
+
+	if (info->rti_mflags & RTV_METRIC)
+		return (info->rti_rmx->rmx_metric);
+
+	return (RT_WILDCARD_METRIC);
+}
+
 /*
  * File-local concept for distingushing between the normal and
  * RTF_PINNED routes tha can override the "normal" one.
@@ -302,7 +312,7 @@ match_gw_one(const struct rtentry *rt, const struct nhop_object *nh, void *_data
 }
 
 /*
- * Checks if data in @info matches nexhop @nh.
+ * Checks if data in @info matches nexthop @nh.
  *
  * Returns 0 on success,
  * ESRCH if not matched,
@@ -342,13 +352,10 @@ lookup_prefix_bysa(struct rib_head *rnh, const struct sockaddr *dst,
 	rt = (struct rtentry *)rnh->rnh_lookup(dst, netmask, &rnh->head);
 	if (rnd == NULL)
 		return (rt);
-	if (rt != NULL) {
-		rnd->rnd_nhop = rt->rt_nhop;
-		rnd->rnd_weight = rt->rt_weight;
-	} else {
-		rnd->rnd_nhop = NULL;
-		rnd->rnd_weight = 0;
-	}
+	if (rt != NULL)
+		rt_get_rnd(rt, rnd);
+	else
+		memset(rnd, 0, sizeof(*rnd));
 
 	return (rt);
 }
@@ -656,7 +663,8 @@ rib_copy_route(struct rtentry *rt, const struct route_nhop_data *rnd_src,
 
 	struct route_nhop_data rnd = {
 		.rnd_nhop = nh,
-		.rnd_weight = rnd_src->rnd_weight
+		.rnd_weight = rnd_src->rnd_weight,
+		.rnd_metric = rnd_src->rnd_metric
 	};
 	int op_flags = RTM_F_CREATE | (NH_IS_PINNED(nh) ? RTM_F_FORCE : 0);
 	error = add_route_flags(rh_dst, rt_new, &rnd, op_flags, rc);
@@ -760,6 +768,7 @@ add_route_byinfo(struct rib_head *rnh, struct rt_addrinfo *info,
 
 	rnd_add.rnd_nhop = nh;
 	rnd_add.rnd_weight = get_info_weight(info, RT_DEFAULT_WEIGHT);
+	rnd_add.rnd_metric = get_info_metric(info);
 
 	int op_flags = RTM_F_CREATE;
 
@@ -785,6 +794,8 @@ add_route_flags(struct rib_head *rnh, struct rtentry *rt, struct route_nhop_data
 	MPASS(rt != NULL);
 
 	nh = rnd_add->rnd_nhop;
+	if (!NH_IS_NHGRP(nh) && rnd_add->rnd_metric == RT_WILDCARD_METRIC)
+		rnd_add->rnd_metric = RT_DEFAULT_METRIC;
 
 	RIB_WLOCK(rnh);
 
@@ -1011,7 +1022,7 @@ rt_delete_conditional(struct rib_head *rnh, struct rtentry *rt,
 		}
 		return (error);
 	}
-	if (metric != RT_WILDCARD_METRIC && metric != nhop_get_metric(nh))
+	if (metric != RT_WILDCARD_METRIC && metric != rt->rt_metric)
 		return (ESRCH);
 	if (cb != NULL && !cb(rt, nh, cbdata))
 		return (ESRCH);
@@ -1070,8 +1081,7 @@ rib_change_route(uint32_t fibnum, struct rt_addrinfo *info,
 		return (ESRCH);
 	}
 
-	rnd_orig.rnd_nhop = rt->rt_nhop;
-	rnd_orig.rnd_weight = rt->rt_weight;
+	rt_get_rnd(rt, &rnd_orig);
 
 	RIB_RUNLOCK(rnh);
 
@@ -1182,6 +1192,7 @@ change_route_byinfo(struct rib_head *rnh, struct rtentry *rt,
 		return (change_mpath_route(rnh, rt, info, rnd_orig, rc));
 
 	rnd_new.rnd_weight = get_info_weight(info, rnd_orig->rnd_weight);
+	rnd_new.rnd_metric = rnd_orig->rnd_metric;
 	error = change_nhop(rnh, info, nh_orig, &rnd_new.rnd_nhop);
 	if (error != 0)
 		return (error);
@@ -1224,6 +1235,7 @@ add_route(struct rib_head *rnh, struct rtentry *rt,
 
 	rt->rt_nhop = rnd->rnd_nhop;
 	rt->rt_weight = rnd->rnd_weight;
+	rt->rt_metric = rnd->rnd_metric;
 	rn = rnh->rnh_addaddr(rt_key(rt), rt_mask_const(rt), &rnh->head, rt->rt_nodes);
 
 	if (rn != NULL) {
@@ -1292,9 +1304,10 @@ change_route(struct rib_head *rnh, struct rtentry *rt,
 	if (rnd->rnd_nhop == NULL)
 		return (delete_route(rnh, rt, rc));
 
-	/* Changing nexthop & weight to a new one */
+	/* Changing nexthop, weight & metric to the new ones */
 	rt->rt_nhop = rnd->rnd_nhop;
 	rt->rt_weight = rnd->rnd_weight;
+	rt->rt_metric = rnd->rnd_metric;
 	update_tmproutes_mpath(rnh, rt, rnd);
 
 	/* Finalize notification */
@@ -1310,9 +1323,8 @@ change_route(struct rib_head *rnh, struct rtentry *rt,
 }
 
 /*
- * Conditionally update route nhop/weight IFF data in @nhd_orig is
- *  consistent with the current route data.
- * Nexthop in @nhd_new is consumed.
+ * Update the route if its path still matches @rnd_orig.
+ * The nexthop in @rnd_new is consumed.
  */
 int
 change_route_conditional(struct rib_head *rnh, struct rtentry *rt,
@@ -1341,24 +1353,16 @@ change_route_conditional(struct rib_head *rnh, struct rtentry *rt,
 			 * Prefix does not exist, which was not our assumption.
 			 * Update @rnd_orig with the new data and return
 			 */
-			rnd_orig->rnd_nhop = NULL;
-			rnd_orig->rnd_weight = 0;
+			memset(rnd_orig, 0, sizeof(*rnd_orig));
 			error = EAGAIN;
 		}
+	} else if (rt_new->rt_nhop == rnd_orig->rnd_nhop &&
+	    rt_new->rt_weight == rnd_orig->rnd_weight &&
+	    rt_new->rt_metric == rnd_orig->rnd_metric) {
+		error = change_route(rnh, rt_new, rnd_new, rc);
 	} else {
-		/* Prefix exists, try to update */
-		if (rnd_orig->rnd_nhop == rt_new->rt_nhop) {
-			/*
-			 * Nhop/mpath group hasn't changed. Flip
-			 * to the new precalculated one and return
-			 */
-			error = change_route(rnh, rt_new, rnd_new, rc);
-		} else {
-			/* Update and retry */
-			rnd_orig->rnd_nhop = rt_new->rt_nhop;
-			rnd_orig->rnd_weight = rt_new->rt_weight;
-			error = EAGAIN;
-		}
+		rt_get_rnd(rt_new, rnd_orig);
+		error = EAGAIN;
 	}
 
 	RIB_WUNLOCK(rnh);

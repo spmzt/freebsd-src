@@ -262,6 +262,7 @@ notify_add(struct rib_cmd_info *rc, const struct weightened_nhop *wn_src,
 {
 	rc->rc_nh_new = wn_src->nh;
 	rc->rc_new.rnd_weight = wn_src->weight;
+	rc->rc_new.rnd_metric = wn_src->metric;
 
 	IF_DEBUG_LEVEL(LOG_DEBUG2) {
 		char nhbuf[NHOP_PRINT_BUFSIZE] __unused;
@@ -278,6 +279,7 @@ notify_del(struct rib_cmd_info *rc, const struct weightened_nhop *wn_src,
 {
 	rc->rc_nh_old = wn_src->nh;
 	rc->rc_old.rnd_weight = wn_src->weight;
+	rc->rc_old.rnd_metric = wn_src->metric;
 
 	IF_DEBUG_LEVEL(LOG_DEBUG2) {
 		char nhbuf[NHOP_PRINT_BUFSIZE] __unused;
@@ -305,6 +307,7 @@ decompose_change_notification(const struct rib_cmd_info *rc, route_notification_
 	} else {
 		tmp.nh = rc->rc_nh_old;
 		tmp.weight = rc->rc_old.rnd_weight;
+		tmp.metric = rc->rc_old.rnd_metric;
 		wn_old = &tmp;
 		num_old = 1;
 	}
@@ -313,6 +316,7 @@ decompose_change_notification(const struct rib_cmd_info *rc, route_notification_
 	} else {
 		tmp.nh = rc->rc_nh_new;
 		tmp.weight = rc->rc_new.rnd_weight;
+		tmp.metric = rc->rc_new.rnd_metric;
 		wn_new = &tmp;
 		num_new = 1;
 	}
@@ -458,7 +462,6 @@ rib_add_default_route(uint32_t fibnum, int family, struct ifnet *ifp,
 	nhop_set_transmit_ifp(nh, ifp);
 	nhop_set_src(nh, ifa);
 	nhop_set_pxtype_flag(nh, NHF_DEFAULT);
-	nhop_set_metric(nh, RT_DEFAULT_METRIC);
 	rnd.rnd_nhop = nhop_get_nhop(nh, &error);
 
 	if (error == 0)

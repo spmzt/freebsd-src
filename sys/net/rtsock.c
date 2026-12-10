@@ -201,7 +201,7 @@ static int	rt_xaddrs(caddr_t cp, caddr_t cplim,
 static int	cleanup_xaddrs(struct rt_addrinfo *info, struct linear_buffer *lb);
 static int	sysctl_dumpentry(struct rtentry *rt, void *vw);
 static int	sysctl_dumpnhop(struct rtentry *rt, struct nhop_object *nh,
-			uint32_t weight, struct walkarg *w);
+			uint32_t weight, uint32_t metric, struct walkarg *w);
 static int	sysctl_iflist(int af, struct walkarg *w);
 static int	sysctl_ifmalist(int af, struct walkarg *w);
 static void	rt_getmetrics(const struct rtentry *rt,
@@ -746,20 +746,24 @@ fill_addrinfo(struct rt_msghdr *rtm, int len, struct linear_buffer *lb, u_int fi
 }
 
 static struct nhop_object *
-select_nhop(struct nhop_object *nh, const struct sockaddr *gw)
+select_nhop(const struct rtentry *rt, const struct sockaddr *gw,
+    struct route_nhop_data *rnd)
 {
 	const struct weightened_nhop *wn;
 	uint32_t num_nhops;
 
-	if (!NH_IS_NHGRP(nh))
-		return (nh);
+	rt_get_rnd(rt, rnd);
+	if (!NH_IS_NHGRP(rnd->rnd_nhop))
+		return (rnd->rnd_nhop);
 
-	wn = nhgrp_get_nhops((struct nhgrp_object *)nh, &num_nhops);
-	if (gw == NULL)
-		return (wn[0].nh);
+	wn = nhgrp_get_nhops(rnd->rnd_nhgrp, &num_nhops);
 	for (int i = 0; i < num_nhops; i++) {
-		if (match_nhop_gw(wn[i].nh, gw))
+		if (gw == NULL || match_nhop_gw(wn[i].nh, gw)) {
+			rnd->rnd_nhop = wn[i].nh;
+			rnd->rnd_weight = wn[i].weight;
+			rnd->rnd_metric = wn[i].metric;
 			return (wn[i].nh);
+		}
 	}
 
 	return (NULL);
@@ -814,7 +818,7 @@ handle_rtm_get(struct rt_addrinfo *info, u_int fibnum,
 		return (ESRCH);
 	}
 
-	nh = select_nhop(rt_get_raw_nhop(rc->rc_rt), info->rti_info[RTAX_GATEWAY]);
+	nh = select_nhop(rc->rc_rt, info->rti_info[RTAX_GATEWAY], &rc->rc_new);
 	if (nh == NULL) {
 		RIB_RUNLOCK(rnh);
 		return (ESRCH);
@@ -852,14 +856,13 @@ handle_rtm_get(struct rt_addrinfo *info, u_int fibnum,
 			RIB_RUNLOCK(rnh);
 			return (ESRCH);
 		}
-		nh = select_nhop(rt_get_raw_nhop(rc->rc_rt), info->rti_info[RTAX_GATEWAY]);
+		nh = select_nhop(rc->rc_rt, info->rti_info[RTAX_GATEWAY],
+		    &rc->rc_new);
 		if (nh == NULL) {
 			RIB_RUNLOCK(rnh);
 			return (ESRCH);
 		}
 	}
-	rc->rc_nh_new = nh;
-	rc->rc_new.rnd_weight = rc->rc_rt->rt_weight;
 	RIB_RUNLOCK(rnh);
 
 	return (0);
@@ -979,6 +982,7 @@ static int
 update_rtm_from_rc(struct rt_addrinfo *info, struct rt_msghdr **prtm,
     int alloc_len, struct rib_cmd_info *rc, struct nhop_object *nh)
 {
+	const struct route_nhop_data *rnd;
 	union sockaddr_union saun;
 	struct rt_msghdr *rtm;
 	struct ifnet *ifp;
@@ -1023,8 +1027,9 @@ update_rtm_from_rc(struct rt_addrinfo *info, struct rt_msghdr **prtm,
 		rtm->rtm_flags = RTF_GATEWAY | 
 			(rtm->rtm_flags & ~RTF_GWFLAG_COMPAT);
 	rt_getmetrics(rc->rc_rt, nh, &rtm->rtm_rmx);
-	rtm->rtm_rmx.rmx_weight = (nh == rc->rc_nh_new) ?
-	    rc->rc_new.rnd_weight : rc->rc_old.rnd_weight;
+	rnd = (nh == rc->rc_nh_new) ? &rc->rc_new : &rc->rc_old;
+	rtm->rtm_rmx.rmx_weight = rnd->rnd_weight;
+	rtm->rtm_rmx.rmx_metric = rnd->rnd_metric;
 
 	return (0);
 }
@@ -1328,7 +1333,7 @@ rt_getmetrics(const struct rtentry *rt, const struct nhop_object *nh,
 	bzero(out, sizeof(*out));
 	out->rmx_mtu = nh->nh_mtu;
 	out->rmx_weight = rt->rt_weight;
-	out->rmx_metric = nhop_get_metric(nh);
+	out->rmx_metric = rt->rt_metric;
 	out->rmx_nhidx = nhop_get_idx(nh);
 	/* Kernel -> userland timebase conversion. */
 	out->rmx_expire = nhop_get_expire(nh) ?
@@ -2267,12 +2272,13 @@ sysctl_dumpentry(struct rtentry *rt, void *vw)
 	if (NH_IS_NHGRP(nh)) {
 		wn = nhgrp_get_nhops((struct nhgrp_object *)nh, &num_nhops);
 		for (int i = 0; i < num_nhops; i++) {
-			error = sysctl_dumpnhop(rt, wn[i].nh, wn[i].weight, w);
+			error = sysctl_dumpnhop(rt, wn[i].nh, wn[i].weight,
+			    wn[i].metric, w);
 			if (error != 0)
 				return (error);
 		}
 	} else
-		sysctl_dumpnhop(rt, nh, rt->rt_weight, w);
+		sysctl_dumpnhop(rt, nh, rt->rt_weight, rt->rt_metric, w);
 
 	return (0);
 }
@@ -2280,7 +2286,7 @@ sysctl_dumpentry(struct rtentry *rt, void *vw)
 
 static int
 sysctl_dumpnhop(struct rtentry *rt, struct nhop_object *nh, uint32_t weight,
-    struct walkarg *w)
+    uint32_t metric, struct walkarg *w)
 {
 	struct rt_addrinfo info;
 	int error = 0, size;
@@ -2321,6 +2327,7 @@ sysctl_dumpnhop(struct rtentry *rt, struct nhop_object *nh, uint32_t weight,
 				(rtm->rtm_flags & ~RTF_GWFLAG_COMPAT);
 		rt_getmetrics(rt, nh, &rtm->rtm_rmx);
 		rtm->rtm_rmx.rmx_weight = weight;
+		rtm->rtm_rmx.rmx_metric = metric;
 		rtm->rtm_index = nh->nh_ifp->if_index;
 		rtm->rtm_addrs = info.rti_addrs;
 		error = SYSCTL_OUT(w->w_req, rtm, size);

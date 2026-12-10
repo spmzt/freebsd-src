@@ -41,6 +41,7 @@ struct route_nhop_data {
 		struct nhgrp_object *rnd_nhgrp;
 	};
 	uint32_t rnd_weight;
+	uint32_t rnd_metric;
 };
 
 struct rib_cmd_info {
