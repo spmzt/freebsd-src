@@ -91,7 +91,8 @@ static int add_route(struct rib_head *rnh, struct rtentry *rt,
 static int delete_route(struct rib_head *rnh, struct rtentry *rt,
     struct rib_cmd_info *rc);
 static int rt_delete_conditional(struct rib_head *rnh, struct rtentry *rt,
-    int prio, rib_filter_f_t *cb, void *cbdata, struct rib_cmd_info *rc);
+    int prio, uint32_t metric, rib_filter_f_t *cb, void *cbdata,
+    struct rib_cmd_info *rc);
 
 static bool fill_pxmask_family(int family, int plen, struct sockaddr *_dst,
     struct sockaddr **pmask);
@@ -523,14 +524,24 @@ rib_del_route_px_gw(uint32_t fibnum, struct sockaddr *dst, int plen,
 	return (rib_del_route_px(fibnum, dst, plen, match_gw_one, &gwd, op_flags, rc));
 }
 
+int
+rib_del_route_px(uint32_t fibnum, struct sockaddr *dst, int plen,
+    rib_filter_f_t *filter_func, void *filter_arg, int op_flags,
+    struct rib_cmd_info *rc)
+{
+
+	return (rib_del_route_px_metric(fibnum, dst, plen, RT_WILDCARD_METRIC,
+	    filter_func, filter_arg, op_flags, rc));
+}
+
 /*
- * Attempts to delete @dst/plen prefix matching @filter_func from the
- *  routing rable.
+ * Deletes paths of the @dst/plen prefix that match @metric and @filter_func.
  *
  * @fibnum: rtable id to remove route from
  * @dst: verified kernel-originated sockaddr, can be masked if plen non-empty
  * @plen: prefix length (or -1 if host route or not applicable for AF)
- * @filter_func: func to be called for each nexthop of the prefix for matching
+ * @metric: metric of the paths to delete, RT_WILDCARD_METRIC for any
+ * @filter_func: nexthop filter, required for a multipath prefix
  * @filter_arg: argument to pass to @filter_func
  * @op_flags: combination of RTM_F_ flags
  * @rc: storage to report operation result
@@ -538,9 +549,9 @@ rib_del_route_px_gw(uint32_t fibnum, struct sockaddr *dst, int plen,
  * Returns 0 on success.
  */
 int
-rib_del_route_px(uint32_t fibnum, struct sockaddr *dst, int plen,
-    rib_filter_f_t *filter_func, void *filter_arg, int op_flags,
-    struct rib_cmd_info *rc)
+rib_del_route_px_metric(uint32_t fibnum, struct sockaddr *dst, int plen,
+    uint32_t metric, rib_filter_f_t *filter_func, void *filter_arg,
+    int op_flags, struct rib_cmd_info *rc)
 {
 	union sockaddr_union mask_storage;
 	struct sockaddr *netmask = &mask_storage.sa;
@@ -571,8 +582,8 @@ rib_del_route_px(uint32_t fibnum, struct sockaddr *dst, int plen,
 	struct route_nhop_data rnd;
 	struct rtentry *rt = lookup_prefix_bysa(rnh, dst, netmask, &rnd);
 	if (rt != NULL) {
-		error = rt_delete_conditional(rnh, rt, prio, filter_func,
-		    filter_arg, rc);
+		error = rt_delete_conditional(rnh, rt, prio, metric,
+		    filter_func, filter_arg, rc);
 	} else
 		error = ESRCH;
 	RIB_WUNLOCK(rnh);
@@ -943,8 +954,8 @@ rib_del_route(uint32_t fibnum, struct rt_addrinfo *info, struct rib_cmd_info *rc
 	struct route_nhop_data rnd;
 	struct rtentry *rt = lookup_prefix_bysa(rnh, dst, netmask, &rnd);
 	if (rt != NULL) {
-		error = rt_delete_conditional(rnh, rt, prio, filter_func,
-		    filter_arg, rc);
+		error = rt_delete_conditional(rnh, rt, prio, RT_WILDCARD_METRIC,
+		    filter_func, filter_arg, rc);
 	} else
 		error = ESRCH;
 	RIB_WUNLOCK(rnh);
@@ -977,7 +988,8 @@ rib_del_route(uint32_t fibnum, struct rt_addrinfo *info, struct rib_cmd_info *rc
  */
 static int
 rt_delete_conditional(struct rib_head *rnh, struct rtentry *rt,
-    int prio, rib_filter_f_t *cb, void *cbdata, struct rib_cmd_info *rc)
+    int prio, uint32_t metric, rib_filter_f_t *cb, void *cbdata,
+    struct rib_cmd_info *rc)
 {
 	struct nhop_object *nh = rt->rt_nhop;
 
@@ -988,7 +1000,8 @@ rt_delete_conditional(struct rib_head *rnh, struct rtentry *rt,
 
 		if (cb == NULL)
 			return (ESRCH);
-		error = nhgrp_get_filtered_group(rnh, rt, nhg, cb, cbdata, &rnd);
+		error = nhgrp_get_filtered_group(rnh, rt, nhg, metric, cb,
+		    cbdata, &rnd);
 		if (error == 0) {
 			if (rnd.rnd_nhgrp == nhg) {
 				/* No match, unreference new group and return. */
@@ -999,6 +1012,8 @@ rt_delete_conditional(struct rib_head *rnh, struct rtentry *rt,
 		}
 		return (error);
 	}
+	if (metric != RT_WILDCARD_METRIC && metric != nhop_get_metric(nh))
+		return (ESRCH);
 	if (cb != NULL && !cb(rt, nh, cbdata))
 		return (ESRCH);
 
@@ -1414,7 +1429,7 @@ rt_checkdelroute(struct radix_node *rn, void *arg)
 	struct rt_delinfo *di = (struct rt_delinfo *)arg;
 	struct rtentry *rt = (struct rtentry *)rn;
 
-	if (rt_delete_conditional(di->rnh, rt, di->prio,
+	if (rt_delete_conditional(di->rnh, rt, di->prio, RT_WILDCARD_METRIC,
 	    di->filter_f, di->filter_arg, &di->rc) != 0)
 		return (0);
 

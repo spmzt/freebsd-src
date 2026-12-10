@@ -302,8 +302,8 @@ void nhgrp_ctl_unlink_all(struct nh_control *ctl);
 int nhgrp_dump_sysctl(struct rib_head *rh, struct sysctl_req *w);
 
 int nhgrp_get_filtered_group(struct rib_head *rh, const struct rtentry *rt,
-    const struct nhgrp_object *src, rib_filter_f_t flt_func, void *flt_data,
-    struct route_nhop_data *rnd);
+    const struct nhgrp_object *src, uint32_t metric, rib_filter_f_t flt_func,
+    void *flt_data, struct route_nhop_data *rnd);
 int nhgrp_get_addition_group(struct rib_head *rnh,
     struct route_nhop_data *rnd_orig, struct route_nhop_data *rnd_add,
     struct route_nhop_data *rnd_new);

@@ -1087,9 +1087,6 @@ path_match_func(const struct rtentry *rt, const struct nhop_object *nh, void *_d
 {
 	struct nl_parsed_route *attrs = (struct nl_parsed_route *)_data;
 
-	if (attrs->rta_metric != 0 && attrs->rta_metric != nhop_get_metric(nh))
-		return (0);
-
 	if ((attrs->rta_gw != NULL) && !rib_match_gw(rt, nh, attrs->rta_gw))
 		return (0);
 
@@ -1122,8 +1119,8 @@ rtnl_handle_delroute(struct nlmsghdr *hdr, struct nlpcb *nlp,
 		return (EINVAL);
 	}
 
-	error = rib_del_route_px(attrs.rta_table, attrs.rta_dst,
-	    attrs.rtm_dst_len, path_match_func, &attrs,
+	error = rib_del_route_px_metric(attrs.rta_table, attrs.rta_dst,
+	    attrs.rtm_dst_len, attrs.rta_metric, path_match_func, &attrs,
 	    (attrs.rta_rtflags & RTF_PINNED) ? RTM_F_FORCE : 0, &rc);
 	if (error == 0)
 		report_operation(attrs.rta_table, &rc, nlp, hdr);

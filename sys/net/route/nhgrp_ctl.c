@@ -729,14 +729,14 @@ nhgrp_get_group(struct rib_head *rh, struct weightened_nhop *wn, int num_nhops,
 }
 
 /*
- * Creates new nexthop group based on @src group without the nexthops
- * chosen by @flt_func.
- * Returns 0 on success, storring the reference nhop group/object in @rnd.
+ * Removes members of @src that match both @metric and @flt_func.
+ * RT_WILDCARD_METRIC matches any metric. On success, @rnd holds the
+ * surviving nexthop or group, or is empty if all members matched.
  */
 int
 nhgrp_get_filtered_group(struct rib_head *rh, const struct rtentry *rt,
-    const struct nhgrp_object *src, rib_filter_f_t flt_func, void *flt_data,
-    struct route_nhop_data *rnd)
+    const struct nhgrp_object *src, uint32_t metric, rib_filter_f_t flt_func,
+    void *flt_data, struct route_nhop_data *rnd)
 {
 	char storage[64];
 	struct nh_control *ctl = rh->nh_control;
@@ -760,7 +760,9 @@ nhgrp_get_filtered_group(struct rib_head *rh, const struct rtentry *rt,
 	error = 0;
 	num_nhops = 0;
 	for (i = 0; i < src_priv->nhg_nh_count; i++) {
-		if (flt_func(rt, src_priv->nhg_nh_weights[i].nh, flt_data))
+		if ((metric == RT_WILDCARD_METRIC ||
+		    metric == src_priv->nhg_nh_weights[i].metric) &&
+		    flt_func(rt, src_priv->nhg_nh_weights[i].nh, flt_data))
 			continue;
 		memcpy(&pnhops[num_nhops++], &src_priv->nhg_nh_weights[i],
 		  sizeof(struct weightened_nhop));
