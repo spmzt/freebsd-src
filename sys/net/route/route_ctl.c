@@ -1012,15 +1012,9 @@ rt_delete_conditional(struct rib_head *rnh, struct rtentry *rt,
 			return (ESRCH);
 		error = nhgrp_get_filtered_group(rnh, rt, nhg, metric, cb,
 		    cbdata, &rnd);
-		if (error == 0) {
-			if (rnd.rnd_nhgrp == nhg) {
-				/* No match, unreference new group and return. */
-				nhop_free_any(rnd.rnd_nhop);
-				return (ESRCH);
-			}
-			error = change_route(rnh, rt, &rnd, rc);
-		}
-		return (error);
+		if (error != 0)
+			return (error);
+		return (change_route(rnh, rt, &rnd, rc));
 	}
 	if (metric != RT_WILDCARD_METRIC && metric != rt->rt_metric)
 		return (ESRCH);

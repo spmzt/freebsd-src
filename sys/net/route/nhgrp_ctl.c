@@ -732,6 +732,7 @@ nhgrp_get_group(struct rib_head *rh, struct weightened_nhop *wn, int num_nhops,
  * Removes members of @src that match both @metric and @flt_func.
  * RT_WILDCARD_METRIC matches any metric. On success, @rnd holds the
  * surviving nexthop or group, or is empty if all members matched.
+ * Returns ESRCH if no members matched.
  */
 int
 nhgrp_get_filtered_group(struct rib_head *rh, const struct rtentry *rt,
@@ -768,7 +769,9 @@ nhgrp_get_filtered_group(struct rib_head *rh, const struct rtentry *rt,
 		  sizeof(struct weightened_nhop));
 	}
 
-	if (num_nhops == 0) {
+	if (num_nhops == src_priv->nhg_nh_count) {
+		error = ESRCH;
+	} else if (num_nhops == 0) {
 		memset(rnd, 0, sizeof(*rnd));
 	} else if (num_nhops == 1) {
 		rnd->rnd_nhop = pnhops[0].nh;
