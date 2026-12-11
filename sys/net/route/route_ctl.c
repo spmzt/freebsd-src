@@ -329,7 +329,7 @@ check_info_match_nhop(const struct rt_addrinfo *info, const struct rtentry *rt,
 /*
  * Runs exact prefix match based on @dst and @netmask.
  * Returns matched @rtentry if found or NULL.
- * If rtentry was found, saves nexthop / weight value into @rnd.
+ * If @rnd is provided, fills it with the path data or zeroes it on a miss.
  */
 static struct rtentry *
 lookup_prefix_bysa(struct rib_head *rnh, const struct sockaddr *dst,
@@ -340,6 +340,8 @@ lookup_prefix_bysa(struct rib_head *rnh, const struct sockaddr *dst,
 	RIB_LOCK_ASSERT(rnh);
 
 	rt = (struct rtentry *)rnh->rnh_lookup(dst, netmask, &rnh->head);
+	if (rnd == NULL)
+		return (rt);
 	if (rt != NULL) {
 		rnd->rnd_nhop = rt->rt_nhop;
 		rnd->rnd_weight = rt->rt_weight;
@@ -362,7 +364,7 @@ lookup_prefix_rt(struct rib_head *rnh, const struct rtentry *rt,
  * Runs exact prefix match based on dst/netmask from @info.
  * Assumes RIB lock is held.
  * Returns matched @rtentry if found or NULL.
- * If rtentry was found, saves nexthop / weight value into @rnd.
+ * If @rnd is provided, fills it with the path data or zeroes it on a miss.
  */
 struct rtentry *
 lookup_prefix(struct rib_head *rnh, const struct rt_addrinfo *info,
@@ -488,11 +490,10 @@ rib_add_route_px(uint32_t fibnum, struct sockaddr *dst, int plen,
 			return (ENOMEM);
 		}
 	} else {
-		struct route_nhop_data rnd_tmp;
 		RIB_RLOCK_TRACKER;
 
 		RIB_RLOCK(rnh);
-		rt = lookup_prefix_bysa(rnh, dst, netmask, &rnd_tmp);
+		rt = lookup_prefix_bysa(rnh, dst, netmask, NULL);
 		RIB_RUNLOCK(rnh);
 
 		if (rt == NULL)
@@ -579,8 +580,7 @@ rib_del_route_px_metric(uint32_t fibnum, struct sockaddr *dst, int plen,
 	int prio = (op_flags & RTM_F_FORCE) ? NH_PRIORITY_HIGH : NH_PRIORITY_NORMAL;
 
 	RIB_WLOCK(rnh);
-	struct route_nhop_data rnd;
-	struct rtentry *rt = lookup_prefix_bysa(rnh, dst, netmask, &rnd);
+	struct rtentry *rt = lookup_prefix_bysa(rnh, dst, netmask, NULL);
 	if (rt != NULL) {
 		error = rt_delete_conditional(rnh, rt, prio, metric,
 		    filter_func, filter_arg, rc);
@@ -951,8 +951,7 @@ rib_del_route(uint32_t fibnum, struct rt_addrinfo *info, struct rib_cmd_info *rc
 	int prio = get_prio_from_info(info);
 
 	RIB_WLOCK(rnh);
-	struct route_nhop_data rnd;
-	struct rtentry *rt = lookup_prefix_bysa(rnh, dst, netmask, &rnd);
+	struct rtentry *rt = lookup_prefix_bysa(rnh, dst, netmask, NULL);
 	if (rt != NULL) {
 		error = rt_delete_conditional(rnh, rt, prio, RT_WILDCARD_METRIC,
 		    filter_func, filter_arg, rc);
@@ -1332,8 +1331,7 @@ change_route_conditional(struct rib_head *rnh, struct rtentry *rt,
 	}
 	RIB_WLOCK(rnh);
 
-	struct route_nhop_data rnd;
-	rt_new = lookup_prefix_rt(rnh, rt, &rnd);
+	rt_new = lookup_prefix_rt(rnh, rt, NULL);
 
 	if (rt_new == NULL) {
 		if (rnd_orig->rnd_nhop == NULL)
