@@ -1299,12 +1299,11 @@ change_route(struct rib_head *rnh, struct rtentry *rt,
 
 	RIB_WLOCK_ASSERT(rnh);
 
-	rt_get_rnd(rt, &rnd_orig);
-
 	if (rnd->rnd_nhop == NULL)
 		return (delete_route(rnh, rt, rc));
 
 	/* Changing nexthop, weight & metric to the new ones */
+	rt_get_rnd(rt, &rnd_orig);
 	rt->rt_nhop = rnd->rnd_nhop;
 	rt->rt_weight = rnd->rnd_weight;
 	rt->rt_metric = rnd->rnd_metric;
