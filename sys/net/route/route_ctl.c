@@ -457,6 +457,15 @@ fill_pxmask_family(int family, int plen, struct sockaddr *_dst,
 	return (false);
 }
 
+static void
+set_default_metric(struct route_nhop_data *rnd)
+{
+
+	if (!NH_IS_NHGRP(rnd->rnd_nhop) &&
+	    rnd->rnd_metric == RT_WILDCARD_METRIC)
+		rnd->rnd_metric = RT_DEFAULT_METRIC;
+}
+
 /*
  * Attempts to add @dst/plen prefix with nexthop/nexhopgroup data @rnd
  * to the routing table.
@@ -495,6 +504,20 @@ rib_add_route_px(uint32_t fibnum, struct sockaddr *dst, int plen,
 		if ((rt = rt_alloc(rnh, dst, netmask)) == NULL) {
 			FIB_RH_LOG(LOG_INFO, rnh, "rtentry allocation failed");
 			return (ENOMEM);
+		}
+		if (op_flags & RTM_F_EXCL) {
+			int error;
+
+			/* The radix insertion detects duplicate prefixes. */
+			set_default_metric(rnd);
+			RIB_WLOCK(rnh);
+			error = add_route(rnh, rt, rnd, rc);
+			RIB_WUNLOCK(rnh);
+			if (error != 0) {
+				rt_free_immediate(rt);
+				nhop_free_any(rnd->rnd_nhop);
+			}
+			return (error);
 		}
 	} else {
 		RIB_RLOCK_TRACKER;
@@ -794,8 +817,7 @@ add_route_flags(struct rib_head *rnh, struct rtentry *rt, struct route_nhop_data
 	MPASS(rt != NULL);
 
 	nh = rnd_add->rnd_nhop;
-	if (!NH_IS_NHGRP(nh) && rnd_add->rnd_metric == RT_WILDCARD_METRIC)
-		rnd_add->rnd_metric = RT_DEFAULT_METRIC;
+	set_default_metric(rnd_add);
 
 	RIB_WLOCK(rnh);
 
